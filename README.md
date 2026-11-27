@@ -156,7 +156,7 @@ Under injected server degradation, P95 latency stays under **86 ms** compared to
 | Interactive demo | [`rahadbhuiya.github.io/HuddleCluster`](https://rahadbhuiya.github.io/HuddleCluster/) |
 | Single-instance guide | [`USAGE.md`](USAGE.md) |
 | Cluster architecture | [`docs/CLUSTER.md`](docs/CLUSTER.md) |
-| Research paper | [`docs/HuddleCluster.pdf`](docs/HuddleCluster.pdf) / [arXiv preprint](docs/HuddleCluster_arxiv.pdf) |
+| Research paper | [`docs/HuddleCluster.pdf`](docs/HuddleCluster.pdf) / [Zenodo](https://doi.org/10.5281/zenodo.20348019) |
 
 ---
 
