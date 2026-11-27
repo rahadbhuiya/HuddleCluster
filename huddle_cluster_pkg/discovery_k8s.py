@@ -1,24 +1,5 @@
 """
-HuddleCluster Kubernetes Service Discovery (v1.4.0).
-
-Automatically adds and removes servers as Kubernetes pods come and go.
-Requires: pip install kubernetes
-
-Usage:
-    from huddle_cluster import create_cluster
-    from huddle_cluster_pkg.discovery_k8s import K8sDiscovery
-
-    discovery = K8sDiscovery(
-        namespace="production",
-        label_selector="app=api-server",
-        port=8080,
-    )
-    cluster = create_cluster([], min_inner_size=1)
-    cluster.start()
-    discovery.start(cluster)   # begins watching K8s API
-    # ... serve traffic ...
-    discovery.stop()
-    cluster.stop()
+Kubernetes pod auto-discovery via the Watch API.
 """
 
 from __future__ import annotations
@@ -35,26 +16,7 @@ log = logging.getLogger("huddle.k8s")
 
 
 class K8sDiscovery:
-    """
-    Watches a Kubernetes Endpoints resource and keeps a HuddleCluster
-    in sync with the ready pod addresses.
-
-    When a pod becomes ready its address is added to the cluster.
-    When a pod is removed or becomes not-ready its address is removed.
-
-    Works both inside a cluster (in-cluster config) and outside
-    (kubeconfig / KUBECONFIG env var).
-
-    Args:
-        namespace:      Kubernetes namespace to watch (e.g. "production").
-        label_selector: Label selector for the target pods
-                        (e.g. "app=api-server,tier=backend").
-        port:           Container port to route traffic to.
-        server_prefix:  Prefix for generated server IDs. Default "k8s".
-        resync_sec:     Full resync interval in seconds. Default 30.
-        kubeconfig:     Optional path to kubeconfig file. None = auto-detect.
-        in_cluster:     Force in-cluster config. None = auto-detect.
-    """
+    """Watches a Kubernetes Endpoints resource and keeps a HuddleCluster in sync with the ready pod addresses."""
 
     def __init__(
         self,
@@ -85,13 +47,10 @@ class K8sDiscovery:
         self._cluster:    Optional[HuddleCluster] = None
         self._running:    bool                    = False
         self._thread:     Optional[threading.Thread] = None
-        # known_ips tracks IPs currently registered in the cluster
-        # so we can compute add/remove deltas on each resync.
-        self._known_ips:  dict = {}   # {ip: server_id}
+        self._known_ips:  dict = {}
         self._lock        = threading.Lock()
 
     
-    # Lifecycle
     
 
     def start(self, cluster: "HuddleCluster") -> None:
@@ -125,7 +84,6 @@ class K8sDiscovery:
         log.info("K8sDiscovery stopped")
 
     
-    # Internal watch loop
     
 
     def _load_k8s_config(self) -> None:
@@ -136,7 +94,6 @@ class K8sDiscovery:
         if self.in_cluster is False:
             config.load_kube_config(config_file=self.kubeconfig)
             return
-        # Auto-detect: try in-cluster first, fall back to kubeconfig
         try:
             config.load_incluster_config()
         except Exception:
@@ -159,7 +116,6 @@ class K8sDiscovery:
             if not ep.subsets:
                 continue
             for subset in ep.subsets:
-                # subsets.addresses = ready pods
                 if subset.addresses:
                     for addr in subset.addresses:
                         ips.append(addr.ip)
@@ -179,7 +135,6 @@ class K8sDiscovery:
             except Exception as exc:
                 log.warning(f"K8sDiscovery: sync error: {exc}")
 
-            # Sleep in short increments so stop() is responsive
             deadline = time.monotonic() + self.resync_sec
             while self._running and time.monotonic() < deadline:
                 time.sleep(0.5)
@@ -233,7 +188,6 @@ class K8sDiscovery:
             log.warning(f"K8sDiscovery: failed to remove {sid}: {exc}")
 
     
-    # Introspection
     
 
     def known_servers(self) -> dict:

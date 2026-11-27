@@ -1,21 +1,4 @@
-"""
-HuddleCluster Statistical Benchmark
-=====================================
-Runs each scenario N_TRIALS times, computes mean ± std and 95% confidence
-intervals, and performs Welch's t-test against Round Robin baseline.
-
-Outputs:
-  statistical_results.json   — raw numbers for paper
-  statistical_summary.png    — bar chart with error bars
-  convergence_analysis.png   — how fast does HuddleCluster detect slow server?
-  overhead_analysis.png      — CPU/memory/rotation cost measurement
-
-Run:
-  python benchmark_statistical.py
-
-Takes ~20-30 minutes for N_TRIALS=10.
-Set N_TRIALS=5 for a quick run (~10 min).
-"""
+"""HuddleCluster Statistical Benchmark"""
 
 import json
 import sys
@@ -38,14 +21,10 @@ from benchmark import (
 )
 from huddle_cluster import create_cluster
 
-#  Config 
-N_TRIALS    = 10     # Set to 5 for quick run, 30 for publication
+N_TRIALS    = 10
 N_REQUESTS  = 300
 CONCURRENCY = 20
-ALPHA       = 0.05   # significance level
-
-
-# 1. Multi-trial runner
+ALPHA       = 0.05
 
 
 def run_trial(scenario_fn):
@@ -67,7 +46,7 @@ def run_trials(scenario_fn, n=N_TRIALS, label=""):
 
 
 def aggregate(results, key):
-    """Extract a metric across trials → list of floats."""
+    """Extract a metric across trials -> list of floats."""
     return [r[key] for r in results]
 
 
@@ -95,7 +74,7 @@ def welch_t(a_vals, b_vals):
 
 
 def scenario_normal_small():
-    """Normal load — small N for speed in multi-trial."""
+    """Normal load - small N for speed in multi-trial."""
     from benchmark import FakeServer, fresh_cluster, gini
     import time
 
@@ -122,7 +101,7 @@ def scenario_normal_small():
 
 
 def scenario_slow_small():
-    """Slow server — small N."""
+    """Slow server - small N."""
     from benchmark import FakeServer, fresh_cluster, gini
     import time
 
@@ -152,7 +131,7 @@ def scenario_slow_small():
 
 
 def scenario_failure_small():
-    """Server failure — small N."""
+    """Server failure - small N."""
     from benchmark import FakeServer, fresh_cluster, gini
     import time
 
@@ -181,10 +160,6 @@ def scenario_failure_small():
     return rr_r, lc_r, hc_r
 
 
-
-# 2. Convergence Analysis
-
-
 def convergence_analysis(n_reps=5):
     """
     Measure: after slow injection, how many requests does it take
@@ -207,7 +182,6 @@ def convergence_analysis(n_reps=5):
         total_reqs  = [0]
         detected_at = [None]
 
-        # Phase 1: warm up — 30 normal requests
         def req_normal():
             server = cluster.get_server()
             fk     = next(f for f in fake if f.id == server.id)
@@ -220,11 +194,9 @@ def convergence_analysis(n_reps=5):
             for t in batch: t.join()
             total_reqs[0] += 10
 
-        # Inject slow
         fake[2].is_slow = True
         inject_at = total_reqs[0]
 
-        # Phase 2: keep sending until s2 is evicted
         for _ in range(100):
             batch = [threading.Thread(target=req_normal) for _ in range(5)]
             for t in batch: t.start()
@@ -246,10 +218,6 @@ def convergence_analysis(n_reps=5):
     return detection_counts
 
 
-
-# 3. Overhead Measurement
-
-
 def measure_overhead():
     """
     Measure the overhead of HuddleCluster's get_server() + record_latency()
@@ -260,7 +228,6 @@ def measure_overhead():
 
     N = 10_000
 
-    # Round Robin overhead
     fake = [FakeServer(f"s{i}", 0.0) for i in range(6)]
     rr   = RoundRobin(fake)
     t0   = time.perf_counter()
@@ -268,7 +235,6 @@ def measure_overhead():
         rr.get_server()
     rr_us = (time.perf_counter() - t0) / N * 1_000_000
 
-    # HuddleCluster overhead (get_server only)
     cluster = fresh_cluster(fake)
     cluster.start(0.3)
     time.sleep(0.3)
@@ -278,7 +244,6 @@ def measure_overhead():
         cluster.get_server()
     hc_get_us = (time.perf_counter() - t0) / N * 1_000_000
 
-    # HuddleCluster overhead (get_server + record_latency)
     t0 = time.perf_counter()
     for _ in range(N):
         s = cluster.get_server()
@@ -318,10 +283,6 @@ def measure_memory():
     return {"current_kb": round(current / 1024, 1), "peak_kb": round(peak / 1024, 1)}
 
 
-
-# 4. Plot: Error Bars
-
-
 def plot_statistical(results_json):
     data     = results_json["scenarios"]
     scenarios = list(data.keys())
@@ -356,7 +317,6 @@ def plot_statistical(results_json):
                 yerr=[ci_los, ci_his], capsize=5, error_kw={"linewidth": 1.5, "color": "#333333"}
             )
 
-            # p-value annotation on HC bar
             p_info = sc_data.get("ttest_rr_vs_hc", {}).get(metric, {})
             p_val  = p_info.get("p_value", 1.0)
             sig    = p_info.get("significant", False)
@@ -386,7 +346,6 @@ def plot_convergence(detection_counts):
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))
     fig.suptitle("HuddleCluster Convergence Analysis", fontsize=13, fontweight="bold")
 
-    # Left: detection counts
     ax = axes[0]
     ax.bar(range(1, len(detection_counts) + 1), detection_counts,
            color="#55A868", edgecolor="white")
@@ -399,7 +358,6 @@ def plot_convergence(detection_counts):
     ax.legend(fontsize=9)
     ax.spines[["top", "right"]].set_visible(False)
 
-    # Right: temperature trace for one trial
     ax2 = axes[1]
     from benchmark import FakeServer, fresh_cluster
     import threading as th
@@ -423,7 +381,6 @@ def plot_convergence(detection_counts):
             temps.append(s2_server.temperature)
             anomalies.append(s2_server.metrics.latency_anomaly_score)
 
-    # 20 normal requests
     for _ in range(4):
         batch = [th.Thread(target=req) for _ in range(5)]
         for t in batch: t.start()
@@ -432,7 +389,6 @@ def plot_convergence(detection_counts):
     inject_point = len(temps)
     fake[2].is_slow = True
 
-    # 80 more
     for _ in range(16):
         batch = [th.Thread(target=req) for _ in range(5)]
         for t in batch: t.start()
@@ -464,7 +420,6 @@ def plot_overhead(overhead, memory):
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     fig.suptitle("HuddleCluster Overhead Analysis", fontsize=13, fontweight="bold")
 
-    # Latency overhead
     ax = axes[0]
     labels = ["RR\nget_server()", "HC\nget_server()", "HC\nget+record"]
     vals   = [overhead["rr_get_us"], overhead["hc_get_us"], overhead["hc_full_us"]]
@@ -477,7 +432,6 @@ def plot_overhead(overhead, memory):
     ax.set_title(f"Routing Overhead per Request\n(overhead ratio HC/RR = {overhead['overhead_ratio']}x)")
     ax.spines[["top", "right"]].set_visible(False)
 
-    # Memory
     ax2 = axes[1]
     mem_labels = ["Current\nmemory", "Peak\nmemory"]
     mem_vals   = [memory["current_kb"], memory["peak_kb"]]
@@ -494,10 +448,6 @@ def plot_overhead(overhead, memory):
     plt.close()
 
 
-
-# Main
-
-
 if __name__ == "__main__":
     print("=" * 60)
     print(f"    HuddleCluster Statistical Benchmark")
@@ -507,7 +457,6 @@ if __name__ == "__main__":
 
     all_results = {}
 
-    #  Scenario 1: Normal 
     print("\n  Scenario 1/3: Normal Load")
     rr_t, lc_t, hc_t = run_trials(scenario_normal_small, N_TRIALS, "Normal")
 
@@ -529,7 +478,6 @@ if __name__ == "__main__":
     }
     all_results["Normal Load"] = sc1
 
-    #  Scenario 2: Slow Server 
     print("\n Scenario 2/3: Slow Server")
     rr_t, lc_t, hc_t = run_trials(scenario_slow_small, N_TRIALS, "Slow Server")
 
@@ -546,7 +494,6 @@ if __name__ == "__main__":
     }
     all_results["Slow Server (5x)"] = sc2
 
-    #  Scenario 3: Server Failure 
     print("\n  Scenario 3/3: Server Failure")
     rr_t, lc_t, hc_t = run_trials(scenario_failure_small, N_TRIALS, "Failure")
 
@@ -563,14 +510,12 @@ if __name__ == "__main__":
     }
     all_results["Server Failure"] = sc3
 
-    #  Save JSON
     output = {"n_trials": N_TRIALS, "n_requests": N_REQUESTS,
               "alpha": ALPHA, "scenarios": all_results}
     with open("statistical_results.json", "w") as f:
         json.dump(output, f, indent=2)
     print("\n  Saved: statistical_results.json")
 
-    #  Print Summary 
     print("\n" + "=" * 72)
     print(f"{'':28} {'RR mean±std':>14} {'LC mean±std':>14} {'HC mean±std':>14}  p-val")
     print("=" * 72)
@@ -590,11 +535,9 @@ if __name__ == "__main__":
     print("=" * 72)
     print("  * = statistically significant (p < 0.05, Welch's t-test)")
 
-    #  Charts 
     print("\n  Generating charts...")
     plot_statistical(output)
 
-    #  Convergence 
     print("\n   Convergence analysis (5 reps)...")
     det = convergence_analysis(n_reps=5)
     if det:
@@ -602,7 +545,6 @@ if __name__ == "__main__":
               f"(range {min(det)}–{max(det)})")
     plot_convergence(det)
 
-    #  Overhead 
     print("\n   Measuring overhead...")
     overhead = measure_overhead()
     memory   = measure_memory()

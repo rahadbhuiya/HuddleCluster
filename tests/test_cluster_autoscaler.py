@@ -16,10 +16,6 @@ from huddle_cluster_pkg.cluster_autoscaler import (
 )
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket()
@@ -62,9 +58,9 @@ def _make_autoscaler(**kwargs) -> ClusterAutoScaler:
         max_nodes=5,
         scale_up_heat_threshold=0.7,
         scale_down_heat_threshold=0.2,
-        scale_up_cooldown_sec=0,    # no cooldown in most unit tests
+        scale_up_cooldown_sec=0,
         scale_down_cooldown_sec=0,
-        check_interval_sec=60,      # prevent background loop firing in tests
+        check_interval_sec=60,
     )
     defaults.update(kwargs)
     return ClusterAutoScaler(**defaults)
@@ -81,10 +77,6 @@ def _make_master(autoscaler=None, scheduler=None, timeout=60):
     m.start()
     time.sleep(0.1)
     return m
-
-
-
-# Unit tests: constructor validation
 
 
 class TestAutoScalerInit:
@@ -111,10 +103,6 @@ class TestAutoScalerInit:
                 scale_up_heat_threshold=0.3,
                 scale_down_heat_threshold=0.6,
             )
-
-
-
-# Unit tests: evaluate() logic
 
 
 class TestAutoScalerEvaluate:
@@ -159,30 +147,18 @@ class TestAutoScalerEvaluate:
         assert decision == SCALE_NONE
 
     def test_last_decision_reflects_condition_not_cooldown_suppression(self):
-        """
-        Regression test: last_decision/last_reason must keep reporting
-        the underlying condition (e.g. "alive_nodes below min_nodes")
-        even on evaluation ticks where cooldown suppresses firing a new
-        action. Before this fix, a cooldown-suppressed tick overwrote
-        last_decision/last_reason back to "none"/"" — so a status check
-        made between two cooldown-gated firings misleadingly looked
-        healthy even though the scale-up condition was still active and
-        being evaluated as such.
-        """
+        """Regression test: last_decision/last_reason must keep reporting the underlying condition (e.g. "alive_nodes below min_nodes") even on evaluation ticks where cooldown suppresses firing a new"""
         a = _make_autoscaler(min_nodes=3, max_nodes=5, scale_up_cooldown_sec=100.0)
 
-        d1 = a.evaluate(alive_nodes=2)   # fires — condition true, no prior cooldown
+        d1 = a.evaluate(alive_nodes=2)
         assert d1 == SCALE_UP
         s1 = a.status()
         assert s1["last_decision"] == SCALE_UP
         assert "alive_nodes (2) < min_nodes (3)" in s1["last_reason"]
 
-        # Condition is STILL true, but cooldown (100s) suppresses firing
-        # a second action on this tick.
         d2 = a.evaluate(alive_nodes=2)
-        assert d2 == SCALE_NONE   # no new action fired this tick — correct
+        assert d2 == SCALE_NONE
         s2 = a.status()
-        # ...but last_decision must still reflect the real condition.
         assert s2["last_decision"] == SCALE_UP
         assert "alive_nodes (2) < min_nodes (3)" in s2["last_reason"]
 
@@ -194,7 +170,7 @@ class TestAutoScalerEvaluate:
         a.evaluate(alive_nodes=2)
         assert a.status()["last_decision"] == SCALE_UP
 
-        d = a.evaluate(alive_nodes=3)   # back within [min, max] — condition cleared
+        d = a.evaluate(alive_nodes=3)
         assert d == SCALE_NONE
         s = a.status()
         assert s["last_decision"] == SCALE_NONE
@@ -208,7 +184,7 @@ class TestAutoScalerEvaluate:
         assert d1 == SCALE_DOWN
         assert a.status()["last_decision"] == SCALE_DOWN
 
-        d2 = a.evaluate(alive_nodes=5)   # cooldown suppresses the action
+        d2 = a.evaluate(alive_nodes=5)
         assert d2 == SCALE_NONE
         s2 = a.status()
         assert s2["last_decision"] == SCALE_DOWN
@@ -259,7 +235,6 @@ class TestAutoScalerEvaluate:
         def bad(_):
             raise RuntimeError("oops")
         a = _make_autoscaler(min_nodes=3, on_scale_up=bad)
-        # Should not raise
         a.evaluate(alive_nodes=1)
 
     def test_cooldown_suppresses_second_scale_up(self):
@@ -270,7 +245,7 @@ class TestAutoScalerEvaluate:
             on_scale_up=lambda d: events.append(d),
         )
         a.evaluate(alive_nodes=1)
-        a.evaluate(alive_nodes=1)   # still below min, but in cooldown
+        a.evaluate(alive_nodes=1)
         assert len(events) == 1
 
     def test_cooldown_suppresses_second_scale_down(self):
@@ -296,10 +271,6 @@ class TestAutoScalerEvaluate:
         for _ in range(220):
             a._record(SCALE_UP, "test", 1, 1, time.time())
         assert a.status()["scale_event_count"] == 200
-
-
-
-# Integration tests: HTTP endpoints via MasterNode
 
 
 class TestAutoScalerHttp:
@@ -352,14 +323,14 @@ class TestAutoScalerHttp:
         )
         m = _make_master(autoscaler=a)
         try:
-            _join(m.port, "only-one")   # 1 alive < min_nodes=2
+            _join(m.port, "only-one")
             time.sleep(0.5)
             assert len(events) >= 1
         finally:
             m.stop()
 
     def test_autoscaler_no_action_when_healthy(self):
-        """1 alive node with min_nodes=1 — no scale action should fire."""
+        """1 alive node with min_nodes=1 - no scale action should fire."""
         events = []
         a = ClusterAutoScaler(
             min_nodes=1, max_nodes=5,
@@ -375,9 +346,8 @@ class TestAutoScalerHttp:
         m = MasterNode(host="127.0.0.1", port=port, heartbeat_timeout_sec=60,
                         autoscaler=a)
         m.start()
-        # Join the node immediately so the autoscaler's first tick sees 1 alive
         _join(port, "healthy-node")
-        time.sleep(0.7)   # wait several tick cycles
+        time.sleep(0.7)
         try:
             assert events == [], f"Unexpected events: {events}"
         finally:
@@ -388,8 +358,8 @@ class TestAutoScalerHttp:
         scheduler = ClusterScheduler(cooldown_sec=0.01)
         a = ClusterAutoScaler(
             min_nodes=1, max_nodes=5,
-            scale_up_heat_threshold=0.01,   # very sensitive — any heat triggers
-            scale_down_heat_threshold=0.005, # must be < scale_up threshold
+            scale_up_heat_threshold=0.01,
+            scale_down_heat_threshold=0.005,
             check_interval_sec=0.15,
             scale_up_cooldown_sec=0,
             scale_down_cooldown_sec=0,
@@ -398,7 +368,6 @@ class TestAutoScalerHttp:
         m = _make_master(autoscaler=a, scheduler=scheduler)
         try:
             _join(m.port, "hot-node")
-            # Force a pick so heat builds up
             scheduler.pick(m.nodes())
             time.sleep(0.5)
             assert len(events) >= 1

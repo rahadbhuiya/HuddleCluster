@@ -1,36 +1,5 @@
 """
-HuddleCluster — Multi-Region Support
-======================================
-Cross-datacenter topology awareness.  Nodes declare their region via join
-metadata; the MultiRegionManager tracks which regions are active, provides
-health-aware per-region node lookup, and integrates with ClusterScheduler
-for region-aware workload placement.
-
-Nodes tag themselves at enrollment::
-
-    huddle-cluster agent start --id web-01 --port 8080 \\
-        --meta region=us-east
-
-    # or from Python:
-    agent = AgentNode(
-        node_id="web-01", master_url="...", port=8080,
-        metadata={"region": "us-east"},
-    )
-
-REST endpoints (mounted when multi_region=MultiRegionManager(...)):
-
-    GET  /v1/regions              → all regions with alive-node counts
-    GET  /v1/regions/<name>       → alive nodes in a specific region
-    POST /v1/regions/announce     → node self-announces its region
-
-Region-aware scheduling (via ClusterScheduler.pick):
-
-    node = scheduler.pick(nodes, preferred_region="us-east")
-    # Prefers us-east nodes; falls back to global pool if none available.
-
-Author : Rahad Bhuiya
-Version: 3.5.0
-License: MIT
+Multi-region topology tracking and region-aware node selection.
 """
 
 from __future__ import annotations
@@ -46,22 +15,7 @@ REGION_METADATA_KEY = "region"
 
 
 class MultiRegionManager:
-    """
-    Cross-datacenter topology awareness for HuddleCluster.
-
-    Attach to a MasterNode::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_multi_region import MultiRegionManager
-
-        mr = MultiRegionManager(
-            preferred_region="us-east",
-            on_region_up=lambda r, nodes: print(f"{r} up: {len(nodes)} node(s)"),
-            on_region_down=lambda r: alert_ops(f"{r} is DOWN"),
-        )
-        master = MasterNode(port=7070, multi_region=mr)
-        master.start()
-    """
+    """Cross-datacenter topology awareness for HuddleCluster."""
 
     def __init__(
         self,
@@ -71,17 +25,7 @@ class MultiRegionManager:
         on_region_up: Optional[Callable[[str, List[Dict]], None]] = None,
         on_region_down: Optional[Callable[[str], None]] = None,
     ) -> None:
-        """
-        Args:
-            refresh_interval_sec: How often to sync the region map.
-            preferred_region:     Default region preference for scheduling.
-            fallback_to_global:   Fall back to the whole cluster when the
-                                  preferred region has no alive nodes.
-            on_region_up:         Callback(region, nodes) when first alive
-                                  node appears in a region.
-            on_region_down:       Callback(region) when last alive node
-                                  disappears from a region.
-        """
+        """Args:"""
         self.refresh_interval_sec = refresh_interval_sec
         self.preferred_region     = preferred_region
         self.fallback_to_global   = fallback_to_global
@@ -93,13 +37,12 @@ class MultiRegionManager:
         self._master: Optional[Any] = None
         self._running  = False
 
-        self._registry: Dict[str, Set[str]] = {}  # region → set of node_ids
+        self._registry: Dict[str, Set[str]] = {}
         self._regions_up: Set[str] = set()
 
         self._refresh_thread: Optional[threading.Thread] = None
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any) -> None:
@@ -120,7 +63,6 @@ class MultiRegionManager:
         self._running = False
 
     
-    # Public API
     
 
     def announce(self, node_id: str, region: str) -> None:
@@ -167,7 +109,7 @@ class MultiRegionManager:
         return [n for n in self._master.nodes() if n["status"] == "alive"]
 
     def summary(self) -> Dict[str, Any]:
-        """All regions with alive-node counts — for monitoring."""
+        """All regions with alive-node counts - for monitoring."""
         with self._lock:
             all_regions = sorted(self._registry.keys())
         out: Dict[str, Any] = {}
@@ -190,7 +132,6 @@ class MultiRegionManager:
         }
 
     
-    # Internal refresh loop
     
 
     def _refresh_loop(self) -> None:

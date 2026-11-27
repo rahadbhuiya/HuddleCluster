@@ -1,20 +1,4 @@
-"""
-simulation.py — Terminal visual simulation of HuddleCluster penguin rotation
-=============================================================================
-Watch servers migrate between inner and outer rings in real time.
-
-Usage
------
-    python simulation.py                  # 8 servers, default settings
-    python simulation.py --servers 12     # custom server count
-    python simulation.py --cycles 30      # run for 30 rotation cycles then exit
-    python simulation.py --interval 0.5   # rotate every 0.5 seconds
-
-Dependencies
-------------
-    pip install rich          # for coloured terminal output
-    # Falls back to plain-text output if rich is not installed
-"""
+"""simulation.py - Terminal visual simulation of HuddleCluster penguin rotation"""
 
 from __future__ import annotations
 
@@ -33,7 +17,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from huddle_cluster import HuddleCluster, Position, Server, ServerMetrics
 
-# Rich optional import
 
 try:
     from rich.console import Console
@@ -45,15 +28,11 @@ except ImportError:
     _RICH = False
 
 
-
-# Simulation helpers
-
-
 _LOAD_PROFILES = [
-    "idle",       # cpu ≈ 0.05
-    "normal",     # cpu ≈ 0.35
-    "busy",       # cpu ≈ 0.65
-    "critical",   # cpu ≈ 0.90
+    "idle",
+    "normal",
+    "busy",
+    "critical",
 ]
 
 
@@ -61,7 +40,7 @@ _LOAD_PROFILES = [
 class SimServer:
     server: Server
     profile: str
-    phase_offset: float   # seconds offset for sinusoidal load curve
+    phase_offset: float
 
 
 def _make_sim_servers(n: int) -> List[SimServer]:
@@ -86,7 +65,6 @@ def _update_metrics(sim: SimServer, t: float) -> None:
         "critical": 0.90,
     }
     base = base_loads[sim.profile]
-    # Sinusoidal oscillation ± 0.15 + small noise
     cpu = base + 0.15 * math.sin(t + sim.phase_offset) + random.gauss(0, 0.02)
     cpu = max(0.0, min(1.0, cpu))
 
@@ -95,17 +73,12 @@ def _update_metrics(sim: SimServer, t: float) -> None:
     sim.server.metrics.active_connections = int(cpu * 800)
     sim.server.metrics.avg_response_ms    = 50 + cpu * 500 + random.uniform(-10, 10)
     sim.server.metrics.error_rate         = max(0.0, (cpu - 0.7) * 0.2) if cpu > 0.7 else 0.0
-    sim.server.metrics.is_healthy         = random.random() > 0.02   # 98 % healthy
+    sim.server.metrics.is_healthy         = random.random() > 0.02
 
-    # Occasionally shift load profile to simulate traffic patterns
     if random.random() < 0.01:
         sim.profile = random.choice(_LOAD_PROFILES)
 
     sim.server.update_temperature()
-
-
-
-# Rich renderer
 
 
 def _temp_bar(temp: float, width: int = 20) -> str:
@@ -136,7 +109,6 @@ def _build_rich_table(cluster: HuddleCluster, sims: List[SimServer], cycle: int)
 
     sim_by_id = {sim.server.id: sim for sim in sims}
 
-    # Inner ring first
     for entry in report["inner_ring"]:
         sid = entry["id"]
         sim = sim_by_id.get(sid)
@@ -152,7 +124,6 @@ def _build_rich_table(cluster: HuddleCluster, sims: List[SimServer], cycle: int)
             f"{entry['inner_time_sec']:.1f}",
         )
 
-    # Outer ring
     for entry in report["outer_ring"]:
         sid = entry["id"]
         sim = sim_by_id.get(sid)
@@ -172,10 +143,6 @@ def _build_rich_table(cluster: HuddleCluster, sims: List[SimServer], cycle: int)
     return table
 
 
-
-# Plain-text renderer (no rich)
-
-
 def _plain_render(cluster: HuddleCluster, cycle: int) -> None:
     report = cluster.health_report()
     print(f"\n{'='*60}")
@@ -191,13 +158,9 @@ def _plain_render(cluster: HuddleCluster, cycle: int) -> None:
     sys.stdout.flush()
 
 
-
-# Main simulation loop
-
-
 def run_simulation(
     n_servers:   int   = 8,
-    max_cycles:  int   = 0,        # 0 = run forever
+    max_cycles:  int   = 0,
     interval:    float = 1.0,
 ) -> None:
     sims = _make_sim_servers(n_servers)
@@ -249,10 +212,6 @@ def run_simulation(
     print(f"   Total cycles    : {cycle}")
     print(f"   Total rotations : {sum(s.rotation_count for s in cluster.all_servers())}")
     print(f"   Fairness score  : {cluster.fairness_score():.4f}")
-
-
-
-# CLI
 
 
 def _parse_args() -> argparse.Namespace:

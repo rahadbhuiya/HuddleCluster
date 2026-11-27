@@ -1,19 +1,3 @@
-"""
-Unit tests for JWT Authentication & RBAC Middleware in HuddleCluster (v4.28.0)
-==============================================================================
-Covers:
-  1. JWT token generation, HMAC-SHA256 signing, and claims validation.
-  2. Cryptographic signature tampering detection.
-  3. Token expiration (exp) and clock skew tolerance.
-  4. Token pair (access + refresh) generation and rotation lifecycle.
-  5. Granular scope-based permission evaluation (viewer, operator, admin).
-  6. Malformed and invalid token rejection guards.
-  7. MasterNode REST API integration (POST /v1/auth/token, POST /v1/auth/refresh).
-  8. MasterNode route protection with Bearer JWT token.
-  9. GET /v1/auth/me user inspection endpoint.
- 10. Backward compatibility with static API keys alongside JWT.
-"""
-
 import json
 import time
 import unittest
@@ -31,10 +15,6 @@ from huddle_cluster_pkg.auth import (
     TokenClaims,
 )
 from huddle_cluster_pkg.cluster_master import MasterNode
-
-
-
-# Helpers
 
 
 def _free_port():
@@ -65,10 +45,6 @@ def _request(url, method="GET", payload=None, headers=None):
             return e.code, {"error": str(e)}
 
 
-
-# Unit Tests: JWTManager Engine
-
-
 class TestJWTManagerEngine(unittest.TestCase):
     """Test cryptographic token creation and verification."""
 
@@ -90,7 +66,6 @@ class TestJWTManagerEngine(unittest.TestCase):
     def test_tampered_payload_rejected(self):
         tok = self.mgr.create_access_token(sub="alice", role="viewer")
         parts = tok.split(".")
-        # Tamper payload by replacing 'viewer' with 'admin' in base64
         tampered = f"{parts[0]}.eyJyZXBsYWNlZCI6InRydWUifQ.{parts[2]}"
         with self.assertRaises(JWTInvalidSignatureError):
             self.mgr.decode_and_verify(tampered)
@@ -121,15 +96,12 @@ class TestJWTManagerEngine(unittest.TestCase):
         self.assertIn("access_token", pair)
         self.assertIn("refresh_token", pair)
 
-        # Refresh token cannot be used as access token
         with self.assertRaises(JWTInvalidClaimsError):
             self.mgr.decode_and_verify(pair["refresh_token"], expected_type="access")
 
-        # Can be verified as refresh token
         rf_claims = self.mgr.decode_and_verify(pair["refresh_token"], expected_type="refresh")
         self.assertEqual(rf_claims.sub, "charlie")
 
-        # Rotate refresh token to new access token
         new_pair = self.mgr.refresh(pair["refresh_token"])
         self.assertIn("access_token", new_pair)
         new_claims = self.mgr.decode_and_verify(new_pair["access_token"])
@@ -158,9 +130,6 @@ class TestTokenClaimsPermissions(unittest.TestCase):
         self.assertTrue(claims.has_permission("nodes:write"))
         self.assertFalse(claims.has_permission("webhooks:write"))
 
-
-
-# Integration Tests: MasterNode REST API with JWT Auth
 
 class TestMasterNodeJWTAuth(unittest.TestCase):
     """Integration test against a live MasterNode with JWT authentication."""
@@ -220,7 +189,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         self.assertIn("missing Authorization header", body.get("error", ""))
 
     def test_authenticated_access_with_valid_jwt(self):
-        # 1. Login
         _, token_body = _request(
             f"{self.base_url}/auth/token",
             method="POST",
@@ -228,7 +196,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         )
         token = token_body["access_token"]
 
-        # 2. Access protected endpoint
         code, body = _request(
             f"{self.base_url}/status",
             headers={"Authorization": f"Bearer {token}"},
@@ -237,7 +204,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         self.assertIn("api_version", body)
 
     def test_viewer_jwt_cannot_perform_write(self):
-        # 1. Login as viewer
         _, token_body = _request(
             f"{self.base_url}/auth/token",
             method="POST",
@@ -245,7 +211,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         )
         token = token_body["access_token"]
 
-        # 2. Try write operation (join node) -> 403 Forbidden
         code, body = _request(
             f"{self.base_url}/nodes/join",
             method="POST",
@@ -279,7 +244,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         )
         refresh_token = token_body["refresh_token"]
 
-        # Refresh
         code, ref_body = _request(
             f"{self.base_url}/auth/refresh",
             method="POST",
@@ -288,7 +252,6 @@ class TestMasterNodeJWTAuth(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("access_token", ref_body)
 
-        # Access with new access token
         new_token = ref_body["access_token"]
         code, body = _request(
             f"{self.base_url}/status",

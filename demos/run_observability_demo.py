@@ -1,17 +1,11 @@
-"""
-Observability demo — a master with structured JSON logging + trace IDs
-+ OTLP export enabled, pointed at fake_otlp_collector.py.
-
-Usage: python run_observability_demo.py
-(run fake_otlp_collector.py in another terminal FIRST)
-"""
+"""Observability demo - a master with structured JSON logging + trace IDs"""
 from huddle_cluster_pkg import MasterNode, ClusterObservability
 import time
 
 obs = ClusterObservability(
     service_name="huddlecluster-demo",
     otlp_endpoint="http://localhost:4318",
-    otlp_flush_interval_sec=2.0,   # short, so you see exports quickly in the demo
+    otlp_flush_interval_sec=2.0,
 )
 master = MasterNode(port=7070, observability=obs)
 master.start()

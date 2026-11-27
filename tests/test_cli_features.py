@@ -1,8 +1,3 @@
-"""
-Tests for huddle_cluster_pkg.cli's --features flag: loading/validating
-a JSON feature config and instantiating the corresponding classes.
-"""
-
 import json
 import subprocess
 import sys
@@ -20,10 +15,6 @@ def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
     return p
-
-
-
-# Unit tests — _load_features_config
 
 
 class TestLoadFeaturesConfig:
@@ -51,13 +42,8 @@ class TestLoadFeaturesConfig:
 
     def test_all_valid_keys_accepted(self):
         config = {name: {} for name in _FEATURE_CLASSES}
-        # ha requires node_id but _load_features_config only validates
-        # key names, not per-feature required args — that's _build_features's job.
         result = _load_features_config(json.dumps(config))
         assert set(result) == set(_FEATURE_CLASSES)
-
-
-# Unit tests — _build_features
 
 
 class TestBuildFeatures:
@@ -83,20 +69,16 @@ class TestBuildFeatures:
             _build_features({"autoscaler": {"not_a_real_param": 5}})
 
     def test_invalid_value_rejected_with_clear_message(self):
-        # buffer_size <= 0 raises ValueError inside ClusterObservability
         with pytest.raises(SystemExit, match="invalid config for 'observability'"):
             _build_features({"observability": {"buffer_size": 0}})
 
     def test_ha_requires_node_id(self):
         with pytest.raises(SystemExit, match="bad arguments for 'ha'"):
-            _build_features({"ha": {"peers": []}})   # missing required node_id
+            _build_features({"ha": {"peers": []}})
 
     def test_ha_builds_with_node_id(self):
         built = _build_features({"ha": {"node_id": "m1", "peers": []}})
         assert isinstance(built["ha"], ClusterHA)
-
-
-# Integration — actually starting `huddle-cluster master start --features`
 
 
 class TestMasterStartWithFeatures:
@@ -129,7 +111,7 @@ class TestMasterStartWithFeatures:
             assert status["circuit_breaker"] == "enabled"
             assert status["rate_limiter"] == "enabled"
             assert status["autoscaler"] == "enabled"
-            assert status["scheduler"] == "enabled"   # auto-wired
+            assert status["scheduler"] == "enabled"
         finally:
             proc.terminate()
             try:

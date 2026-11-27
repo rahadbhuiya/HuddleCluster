@@ -1,14 +1,7 @@
-﻿// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: GPL-2.0 OR AGPL-3.0-or-later
 /*
- * HuddleCluster Linux eBPF/XDP High-Performance Data-Plane
- * =========================================================
- * Intercepts incoming network packets at the eXpress Data Path (XDP)
- * layer in the Linux kernel and performs zero-copy wire-speed routing
- * to the active inner-ring servers synchronized by HuddleCluster.
- *
- * Architecture:
- * - Control Plane: Python HuddleCluster (thermal EMA scoring, rotation).
- * - Data Plane:    Linux Kernel eBPF XDP hook (zero-copy forwarding).
+ * HuddleCluster eBPF/XDP router: forwards incoming TCP traffic across
+ * active inner-ring backend servers populated from userspace.
  */
 
 #ifndef __KERNEL__
@@ -86,7 +79,7 @@ struct {
     __u32 max_entries;
     __u32 key_size;
     __u32 value_size;
-} inner_servers_map __attribute__((section(.maps))) = {
+} inner_servers_map __attribute__((section(".maps"))) = {
     .type = BPF_MAP_TYPE_ARRAY,
     .max_entries = MAX_SERVERS,
     .key_size = sizeof(__u32),
@@ -98,7 +91,7 @@ struct {
     __u32 max_entries;
     __u32 key_size;
     __u32 value_size;
-} cluster_config_map __attribute__((section(.maps))) = {
+} cluster_config_map __attribute__((section(".maps"))) = {
     .type = BPF_MAP_TYPE_ARRAY,
     .max_entries = 4,
     .key_size = sizeof(__u32),
@@ -114,7 +107,7 @@ static __inline __u16 csum_fold_helper(__u32 csum) {
     return (__u16)~csum;
 }
 
-__attribute__((section(xdp_huddle)))
+__attribute__((section("xdp_huddle")))
 int xdp_huddle_router(struct xdp_md *ctx) {
     void *data_end = (void *)(long)ctx->data_end;
     void *data = (void *)(long)ctx->data;
@@ -142,33 +135,27 @@ int xdp_huddle_router(struct xdp_md *ctx) {
     if (!num_servers || *num_servers == 0)
         return XDP_PASS;
 
-    /* Flow hash based on client 4-tuple for connection stickiness */
     __u32 flow_hash = ip->saddr ^ tcp->source;
     __u32 target_idx = flow_hash % (*num_servers);
+    if (target_idx >= MAX_SERVERS)
+        return XDP_PASS;
 
     struct bpf_server_record *server = bpf_map_lookup_elem(&inner_servers_map, &target_idx);
     if (!server || server->ipv4_addr == 0)
         return XDP_PASS;
 
-    /* Rewrite destination IP and TCP port to target backend */
-    __u32 old_daddr = ip->daddr;
-    __u32 new_daddr = server->ipv4_addr;
-    ip->daddr = new_daddr;
+    ip->daddr = server->ipv4_addr;
+    __sync_fetch_and_add(&server->packets_routed, 1);
 
-    /* Update telemetry packet counter */
-    server->packets_routed++;
-
-    /* Recalculate IPv4 checksum */
     __u32 csum = 0;
     __u16 *ip_words = (void *)ip;
     ip->check = 0;
-    for (int i = 0; i < sizeof(struct iphdr) / 2; i++) {
+    for (int i = 0; i < (int)(sizeof(struct iphdr) / 2); i++) {
         csum += ip_words[i];
     }
     ip->check = csum_fold_helper(csum);
 
-    /* Return XDP_TX to forward packet back out the same interface to backend */
     return XDP_TX;
 }
 
-char _license[] __attribute__((section(license))) = MIT;
+char _license[] __attribute__((section("license"))) = "GPL";

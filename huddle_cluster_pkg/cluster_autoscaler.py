@@ -1,33 +1,5 @@
 """
-HuddleCluster — Cluster Auto Scaler
-=====================================
-Monitors cluster load signals and fires scale-up / scale-down recommendations
-via callbacks.  The autoscaler itself does NOT provision or deprovision nodes —
-that is the caller's responsibility.  It is infrastructure-agnostic: wire
-``on_scale_up`` / ``on_scale_down`` to your Kubernetes client, Terraform
-runner, cloud SDK, or a simple shell script.
-
-Scale decisions are based on two signals:
-
-1. **Heat pressure** (via ClusterScheduler, if attached): if the average heat
-   across alive nodes exceeds ``scale_up_heat_threshold``, the cluster is
-   overloaded and a scale-up recommendation fires.
-
-2. **Node count pressure** (standalone, no scheduler required): if the number
-   of alive nodes drops below ``min_nodes``, a scale-up fires; if it exceeds
-   ``max_nodes``, a scale-down fires.
-
-Cooldown periods prevent thrashing — after any scaling action (up or down) the
-autoscaler waits ``scale_up_cooldown_sec`` / ``scale_down_cooldown_sec`` before
-allowing another action in the same direction.
-
-REST endpoint (mounted by MasterNode when an autoscaler is attached):
-
-    GET /v1/autoscaler/status   → current recommendation, last action, history
-
-Author : Rahad Bhuiya
-Version: 3.1.0
-License: MIT
+Load-signal autoscaler emitting scale-up and scale-down recommendations via callbacks.
 """
 
 from __future__ import annotations
@@ -38,10 +10,6 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
-
-
-
-# Scale decision constants
 
 
 SCALE_UP   = "scale_up"
@@ -77,37 +45,7 @@ class ScaleEvent:
 
 
 class ClusterAutoScaler:
-    """
-    Load-signal-based auto-scaling advisor for HuddleCluster.
-
-    Attach to a MasterNode::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_scheduler import ClusterScheduler
-        from huddle_cluster_pkg.cluster_autoscaler import ClusterAutoScaler
-
-        def add_node(delta):
-            # call your cloud/K8s API here
-            print(f"Provisioning {delta} new node(s)")
-
-        def remove_node(delta):
-            print(f"Deprovisioning {delta} node(s)")
-
-        autoscaler = ClusterAutoScaler(
-            min_nodes=2,
-            max_nodes=10,
-            scale_up_heat_threshold=0.7,   # avg heat across nodes > 70% capacity
-            scale_down_heat_threshold=0.2,  # avg heat < 20% — cluster is idle
-            on_scale_up=add_node,
-            on_scale_down=remove_node,
-        )
-        master = MasterNode(port=7070, scheduler=scheduler, autoscaler=autoscaler)
-        master.start()
-
-    The autoscaler runs a background loop (``check_interval_sec``) that reads
-    the live node list (and scheduler stats when available) and decides whether
-    to fire a scale recommendation.
-    """
+    """Load-signal-based auto-scaling advisor for HuddleCluster."""
 
     def __init__(
         self,
@@ -123,30 +61,7 @@ class ClusterAutoScaler:
         on_scale_up: Optional[Callable[[int], None]] = None,
         on_scale_down: Optional[Callable[[int], None]] = None,
     ) -> None:
-        """
-        Args:
-            min_nodes:                  Minimum desired alive nodes.  Triggers
-                                        scale-up if alive count falls below.
-            max_nodes:                  Maximum desired alive nodes.  Triggers
-                                        scale-down if alive count exceeds.
-            scale_up_heat_threshold:    Average heat ratio (0–1) above which a
-                                        scale-up fires.  Requires a
-                                        ClusterScheduler to be attached to the
-                                        master.
-            scale_down_heat_threshold:  Average heat ratio below which a
-                                        scale-down fires (when alive > min_nodes).
-            scale_up_cooldown_sec:      Seconds to wait after a scale-up before
-                                        allowing another.
-            scale_down_cooldown_sec:    Seconds to wait after a scale-down before
-                                        allowing another.
-            check_interval_sec:         How often (in seconds) to evaluate load.
-            scale_up_step:              How many nodes to recommend adding per event.
-            scale_down_step:            How many nodes to recommend removing per event.
-            on_scale_up:                Callback(delta: int) fired when a scale-up
-                                        is recommended.
-            on_scale_down:              Callback(delta: int) fired when a scale-down
-                                        is recommended.
-        """
+        """Args:"""
         if min_nodes < 1:
             raise ValueError("min_nodes must be >= 1")
         if max_nodes < min_nodes:
@@ -182,7 +97,6 @@ class ClusterAutoScaler:
         self._running: bool = False
 
     
-    # Lifecycle
     
 
     def start(self, master: Any) -> None:
@@ -207,7 +121,6 @@ class ClusterAutoScaler:
             self._thread.join(timeout=5)
 
     
-    # Public API
     
 
     def evaluate(
@@ -215,20 +128,11 @@ class ClusterAutoScaler:
         alive_nodes: int,
         avg_heat: Optional[float] = None,
     ) -> str:
-        """
-        Run one evaluation cycle and return SCALE_UP / SCALE_DOWN / SCALE_NONE.
-
-        Can be called directly (e.g. in tests) without the background loop.
-
-        ``avg_heat`` is the mean heat value across alive nodes from
-        ClusterScheduler.scheduler_stats()["heat"].  Pass None if no
-        scheduler is attached.
-        """
+        """Run one evaluation cycle and return SCALE_UP / SCALE_DOWN / SCALE_NONE."""
         now = time.time()
         decision = SCALE_NONE
         reason   = ""
 
-        #  scale-up conditions 
         if alive_nodes < self.min_nodes:
             decision = SCALE_UP
             reason   = f"alive_nodes ({alive_nodes}) < min_nodes ({self.min_nodes})"
@@ -241,7 +145,6 @@ class ClusterAutoScaler:
                 f"avg_heat ({avg_heat:.2f}) > threshold ({self.scale_up_heat_threshold})"
             )
 
-        #  scale-down conditions 
         elif alive_nodes > self.max_nodes:
             decision = SCALE_DOWN
             reason   = f"alive_nodes ({alive_nodes}) > max_nodes ({self.max_nodes})"
@@ -254,17 +157,6 @@ class ClusterAutoScaler:
                 f"avg_heat ({avg_heat:.2f}) < threshold ({self.scale_down_heat_threshold})"
             )
 
-        #  cooldown guard 
-        # Keep the raw (pre-cooldown) decision/reason around separately —
-        # these are what we report as "last_decision"/"last_reason", since
-        # that's meant to answer "what does the autoscaler currently think
-        # should happen", not "did we just fire an action this exact tick".
-        # Without this distinction, a condition that's been true for a
-        # while (e.g. alive_nodes still below min_nodes) would flicker
-        # last_decision back to "none" on every cooldown-suppressed tick,
-        # even though the underlying condition never went away — which
-        # made the REST status/dashboard misleadingly look "healthy"
-        # between cooldown-gated firings.
         raw_decision, raw_reason = decision, reason
 
         if decision == SCALE_UP:
@@ -281,7 +173,6 @@ class ClusterAutoScaler:
                 decision = SCALE_NONE
                 reason   = ""
 
-        #  fire action 
         if decision == SCALE_UP:
             delta = self.scale_up_step
             self._record(SCALE_UP, reason, alive_nodes, delta, now)
@@ -328,7 +219,6 @@ class ClusterAutoScaler:
             }
 
     
-    # Internal helpers
     
 
     def _record(
@@ -356,7 +246,7 @@ class ClusterAutoScaler:
                 logger.exception("AutoScaler tick raised")
 
     def _tick(self) -> None:
-        """One evaluation cycle — gather signals then call evaluate()."""
+        """One evaluation cycle - gather signals then call evaluate()."""
         alive_nodes = sum(
             1 for n in self._master._nodes.values()
             if n.status == "alive"

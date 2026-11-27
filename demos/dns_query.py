@@ -1,12 +1,4 @@
-"""
-Query the HuddleCluster DNS responder directly — a workaround for
-Windows' built-in nslookup not supporting custom ports (-port flag is
-Linux/BIND-nslookup only; Windows' nslookup always queries port 53).
-
-Usage: python dns_query.py web.cluster.local
-       python dns_query.py api.cluster.local
-       python dns_query.py cache.cluster.local
-"""
+"""Query the HuddleCluster DNS responder directly - a workaround for"""
 import socket
 import struct
 import sys
@@ -17,26 +9,24 @@ PORT = 8053
 
 def build_query(name: str) -> bytes:
     txn_id  = b"\x12\x34"
-    flags   = b"\x01\x00"   # standard recursive query
+    flags   = b"\x01\x00"
     qdcount = b"\x00\x01"
-    rest    = b"\x00\x00\x00\x00\x00\x00"   # ancount/nscount/arcount = 0
+    rest    = b"\x00\x00\x00\x00\x00\x00"
     qname = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00"
-    qtype  = b"\x00\x01"   # A record
-    qclass = b"\x00\x01"   # IN
+    qtype  = b"\x00\x01"
+    qclass = b"\x00\x01"
     return txn_id + flags + qdcount + rest + qname + qtype + qclass
 
 
 def parse_a_records(data: bytes, ancount: int):
-    """Very small, purpose-built parser — good enough for this
+    """Very small, purpose-built parser - good enough for this
     responder's own simple (non-compressed-pointer) answer format."""
     ips = []
     pos = 12
-    # skip the question section: name + qtype(2) + qclass(2)
     while data[pos] != 0:
         pos += data[pos] + 1
     pos += 1 + 4
     for _ in range(ancount):
-        # name (assume a pointer, 2 bytes) + type(2) + class(2) + ttl(4) + rdlength(2)
         pos += 2 + 2 + 2 + 4
         rdlength = struct.unpack(">H", data[pos:pos+2])[0]
         pos += 2

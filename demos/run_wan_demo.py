@@ -1,17 +1,9 @@
-"""
-HuddleCluster — Multi-Region WAN Latency & Degraded Network Simulation Demo
-=============================================================================
-Demonstrates:
-  1. Setting up inter-continental WAN topologies (US-East, EU-Central, AP-South).
-  2. Injecting simulated transatlantic / transpacific latency and stochastic packet loss.
-  3. Testing Raft RPC communication and evaluating degraded network metrics.
-"""
+"""HuddleCluster - Multi-Region WAN Latency & Degraded Network Simulation Demo"""
 
 import os
 import sys
 import time
 
-# Ensure repository root is on sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from huddle_cluster_pkg.wan_simulator import (
@@ -26,16 +18,13 @@ from huddle_cluster_pkg.wan_simulator import (
 )
 
 
-
 def main():
     print("=" * 70)
     print(" HuddleCluster v4.26.0 — Multi-Region WAN Simulator Demo")
     print("=" * 70)
 
-    # 1. Initialize simulator
     sim = WanLatencySimulator(random_seed=42)
 
-    # 2. Configure multi-region topology
     print("\n[+] Configuring Global Inter-Region Topology:")
     sim.set_link("us-east", "eu-central", PRESET_TRANSATLANTIC)
     sim.set_link("us-east", "ap-south", PRESET_CROSS_CONTINENT)
@@ -46,7 +35,6 @@ def main():
     for link, conf in links.items():
         print(f"    - Link {link:<22} : {conf['mean_latency_ms']:>6.1f}ms +/- {conf['jitter_ms']:<4.1f}ms | loss={conf['packet_loss_rate']*100:.1f}%")
 
-    # 3. Simulate burst of cross-region RPC packets
     print("\n[+] Simulating 100 cross-region Raft state replication RPC packets...")
     sent = 0
     dropped = 0
@@ -64,7 +52,6 @@ def main():
     print(f"    Simulated drops:         {dropped}")
 
 
-    # 4. Display aggregated telemetry report
     metrics = sim.get_metrics()
     print("\n[+] Simulation Telemetry Metrics:")
     print(f"    - Delivered packets:     {metrics['total_delivered']}/{metrics['total_transmissions']}")
@@ -76,7 +63,6 @@ def main():
         print(f"    * {link_name:<20}: avg={stat['avg_latency_ms']:>6.1f}ms | sent={stat['sent']} dropped={stat['dropped']} ({stat['drop_rate_pct']}%)")
 
     print("\n[OK] WAN Latency Simulation Demo finished successfully.")
-
 
 
 if __name__ == "__main__":

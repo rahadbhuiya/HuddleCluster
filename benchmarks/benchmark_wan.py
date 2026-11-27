@@ -1,50 +1,4 @@
-"""
-benchmark_wan.py — WAN-latency simulation benchmark for HuddleCluster
-========================================================================
-benchmark_http.py validates HuddleCluster against real HTTP servers, but
-on loopback / a Docker bridge network — tight, low-jitter latencies
-(12-22ms). That's real network I/O, but it isn't WAN. This script runs
-the same kind of real-HTTP comparison against upstream servers configured
-with region-realistic one-way latency + proportional jitter + a small
-rate of simulated packet loss, to see whether HuddleCluster's adaptive
-routing still helps once individual servers are meaningfully slower and
-less predictable than same-datacenter peers.
-
-Two important caveats, stated up front rather than left implicit:
-
-1. This is APPLICATION-LEVEL latency simulation (each upstream server
-   sleeps for a randomised duration before responding), not kernel-level
-   network impairment. `tc netem` would be more realistic — it affects
-   actual TCP handshake/ACK timing, not just handler latency — but it
-   requires root + CAP_NET_ADMIN + the sch_netem kernel module, none of
-   which are guaranteed in a sandboxed/CI container. (Concretely: in the
-   environment this script was developed and run in, `tc qdisc add ...
-   netem` fails with "Specified qdisc kind is unknown" because
-   /lib/modules/<kernel>/kernel/net/sched/ doesn't exist in that
-   container — no module to load.) If your environment has netem
-   available, `--use-netem` attempts it and falls back to app-level
-   simulation with a warning if the qdisc add fails.
-
-2. This still runs all "regions" as local processes on one host talking
-   over loopback. It validates HuddleCluster's *algorithm* under
-   WAN-like latency/jitter/loss characteristics — it does NOT validate
-   real cross-region network behavior (actual internet routing,
-   asymmetric paths, real congestion, DNS latency, TLS handshake cost
-   over a real WAN link, etc.). A genuine multi-region validation needs
-   servers actually deployed in different cloud regions/AZs. Treat this
-   as "meaningfully closer to WAN than benchmark_http.py", not as proof
-   HuddleCluster works well over a real WAN.
-
-Usage:
-  python benchmark_wan.py
-  python benchmark_wan.py --use-netem     # attempt kernel-level netem, e.g. on lo
-
-Requirements:
-  pip install fastapi uvicorn httpx numpy
-
-Output:
-  wan_benchmark_results.json
-"""
+"""benchmark_wan.py - WAN-latency simulation benchmark for HuddleCluster"""
 
 import argparse
 import json
@@ -62,10 +16,6 @@ sys.path.insert(0, ".")
 from huddle_cluster import create_cluster
 
 
-#  Simulated regions 
-# One-way latency roughly modelled on real inter-region RTT/2 figures
-# (these are ballpark, not measured — the point is relative spread and
-# jitter-as-fraction-of-latency, not precise real-world accuracy).
 REGIONS = [
     {"id": "us-east-1",  "port": 18101, "latency_ms": 8,   "jitter_pct": 15},
     {"id": "us-east-2",  "port": 18102, "latency_ms": 10,  "jitter_pct": 15},
@@ -77,7 +27,7 @@ REGIONS = [
 BASE_URL    = "http://127.0.0.1"
 N_REQUESTS  = 300
 CONCURRENCY = 20
-LOSS_PCT    = 1.0   # simulated packet loss per request, applied to all regions
+LOSS_PCT    = 1.0
 
 
 def _netem_available() -> bool:
@@ -97,8 +47,6 @@ def start_regions(use_netem: bool):
     procs = []
     for r in REGIONS:
         jitter_ms = r["latency_ms"] * r["jitter_pct"] / 100.0
-        # If netem is handling latency at the kernel level, don't also
-        # add it at the application level — that would double-count it.
         app_latency = 0.5 if use_netem else r["latency_ms"]
         app_jitter  = 0.2 if use_netem else jitter_ms
         cmd = [
@@ -131,12 +79,6 @@ def start_regions(use_netem: bool):
                  "delay", f"{r['latency_ms']}ms", f"{r['latency_ms']*r['jitter_pct']//100}ms"],
                 capture_output=True,
             )
-            # Note: tc netem on `lo` applies globally to loopback, not
-            # per-port — a real per-region qdisc setup needs per-region
-            # network namespaces/veth pairs, which is out of scope for a
-            # single-host script. This --use-netem path is provided for
-            # environments where you've already set that up; here it
-            # only demonstrates the attempt/fallback logic.
             break
 
     return procs

@@ -1,17 +1,3 @@
-"""
-Unit tests for HuddleCluster Adaptive Request Hedging & Speculative Execution (v4.19.0)
-========================================================================================
-Verifies:
-1. Fast path: Primary finishes within delay, zero backup requests dispatched.
-2. Speculative backup win: Primary stalls, coolest backup server responds quickly,
-   backup result is returned and hedged_wins is incremented.
-3. Hedging budget throttling: Safeguard prevents excessive speculative backups when
-   exceeding the configured budget ratio.
-4. Non-idempotent exclusion: allow_hedging=False disables hedging for write operations.
-5. Error failover: Primary failure before delay immediately falls back / retries.
-6. Telemetry exposition: health_report()["hedging"] and Prometheus metrics format.
-"""
-
 import time
 import unittest
 
@@ -65,13 +51,12 @@ class TestRequestHedging(unittest.TestCase):
         """When primary stalls beyond hedging delay, fastest coolest server wins."""
         def slow_primary_fast_backup(server: Server):
             if server.id == "s1":
-                time.sleep(0.15)  # primary is slow (150ms)
+                time.sleep(0.15)
                 return f"slow_{server.id}"
             else:
-                time.sleep(0.005)  # backup is fast (5ms)
+                time.sleep(0.005)
                 return f"fast_{server.id}"
 
-        # Delay 20ms, timeout 500ms
         res = self.cluster.hedged_request(
             slow_primary_fast_backup,
             hedging_delay_ms=20.0,
@@ -86,10 +71,9 @@ class TestRequestHedging(unittest.TestCase):
 
     def test_budget_ratio_throttling(self):
         """When hedging budget ratio is exceeded, speculative requests are suppressed."""
-        # Force low budget ratio
         self.cluster._hedging_budget_ratio = 0.01
         self.cluster._hedging_total_requests = 20
-        self.cluster._hedging_hedged_requests = 10  # 50% >> 1%
+        self.cluster._hedging_hedged_requests = 10
 
         call_count = {"count": 0}
 
@@ -104,10 +88,9 @@ class TestRequestHedging(unittest.TestCase):
             timeout_ms=300.0,
         )
         self.assertTrue(res.startswith("val_"))
-        # Since budget was exceeded and total > 10, no backup request should have launched
         status = self.cluster.hedging_status()
         self.assertGreater(status["hedged_throttled"], 0)
-        self.assertEqual(status["hedged_requests"], 10)  # unchanged
+        self.assertEqual(status["hedged_requests"], 10)
 
     def test_allow_hedging_disabled_for_non_idempotent(self):
         """When allow_hedging=False, request executes directly on primary without hedging."""

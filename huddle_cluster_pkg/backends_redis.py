@@ -1,31 +1,5 @@
 """
-HuddleCluster Redis State Backend (v1.4.0).
-
-Replaces the local JSON file used by save_state()/load_state() with a
-shared Redis key. Multiple HuddleCluster nodes can read from the same
-Redis key so all nodes start with the same temperature baseline after a
-rolling restart.
-
-Requires: pip install redis
-
-Usage:
-    from huddle_cluster import create_cluster
-    from huddle_cluster_pkg.backends_redis import RedisBackend
-
-    backend = RedisBackend(url="redis://localhost:6379", key="huddle:state")
-    cluster = create_cluster([...])
-    cluster.start()
-
-    # Save state to Redis
-    backend.save(cluster)
-
-    # Load state from Redis into cluster
-    backend.load(cluster)
-
-    # Or configure automatic periodic sync
-    backend.start_auto_sync(cluster, interval_sec=30.0)
-    # ...
-    backend.stop_auto_sync()
+Redis shared-state backend for multi-process HuddleCluster deployments.
 """
 
 from __future__ import annotations
@@ -43,23 +17,7 @@ log = logging.getLogger("huddle.redis")
 
 
 class RedisBackend:
-    """
-    Redis-backed state store for HuddleCluster.
-
-    State is serialised to JSON and stored under a single Redis key.
-    This makes it compatible with cluster.save_state() / load_state()
-    semantics while allowing multiple nodes to share state.
-
-    Args:
-        url:           Redis URL. Supports redis://, rediss://, unix://.
-                       Default "redis://localhost:6379".
-        key:           Redis key to store state under. Default "huddle:cluster:state".
-        db:            Redis database index. Default 0.
-        ttl_sec:       TTL for the Redis key in seconds. 0 = no expiry.
-                       Default 0.
-        password:      Optional Redis password. Can also be embedded in url.
-        socket_timeout: Seconds before a Redis operation times out. Default 3.
-    """
+    """Redis-backed state store for HuddleCluster."""
 
     def __init__(
         self,
@@ -85,12 +43,11 @@ class RedisBackend:
         self.password       = password
         self.socket_timeout = socket_timeout
 
-        self._client       = None   # lazily created
+        self._client       = None
         self._sync_thread: Optional[threading.Thread] = None
         self._running:     bool = False
 
     
-    # Redis client
     
 
     def _get_client(self):
@@ -120,25 +77,12 @@ class RedisBackend:
             return False
 
     
-    # Core save / load
     
 
     def save(self, cluster: "HuddleCluster") -> bool:
-        """
-        Serialize cluster state to Redis.
-
-        Uses the same JSON format as cluster.save_state() so the two are
-        interchangeable. The Redis key is set atomically via SET ... EX.
-
-        Args:
-            cluster: A running HuddleCluster instance.
-
-        Returns:
-            True on success, False on Redis error.
-        """
+        """Serialize cluster state to Redis."""
         import json as _json
 
-        # Build state dict (same structure as save_state())
         servers_data: dict = {}
         for s in cluster.all_servers():
             servers_data[s.id] = {
@@ -178,21 +122,7 @@ class RedisBackend:
             return False
 
     def load(self, cluster: "HuddleCluster") -> int:
-        """
-        Restore cluster state from Redis.
-
-        Servers present in Redis but not in the cluster are silently skipped.
-        Servers present in the cluster but not in Redis are left unchanged.
-
-        Args:
-            cluster: A running HuddleCluster instance.
-
-        Returns:
-            Number of servers whose state was restored. 0 if key missing.
-
-        Raises:
-            json.JSONDecodeError: Redis value is not valid JSON.
-        """
+        """Restore cluster state from Redis."""
         try:
             raw = self._get_client().get(self.key)
         except Exception as exc:
@@ -258,7 +188,6 @@ class RedisBackend:
             return False
 
     
-    # Auto-sync
     
 
     def start_auto_sync(
@@ -267,15 +196,7 @@ class RedisBackend:
         interval_sec: float = 30.0,
         direction:    str   = "save",
     ) -> None:
-        """
-        Start a background thread that periodically saves or loads state.
-
-        Args:
-            cluster:      HuddleCluster to sync.
-            interval_sec: Seconds between syncs.
-            direction:    "save" (push to Redis) or "load" (pull from Redis).
-                          Use "save" on the primary node, "load" on replicas.
-        """
+        """Start a background thread that periodically saves or loads state."""
         if self._running:
             raise RuntimeError("Auto-sync is already running.")
         if direction not in ("save", "load"):
@@ -323,7 +244,6 @@ class RedisBackend:
                 log.warning(f"RedisBackend sync error: {exc}")
 
     
-    # Info
     
 
     def info(self) -> dict:

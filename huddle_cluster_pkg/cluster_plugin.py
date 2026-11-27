@@ -1,31 +1,5 @@
 """
-HuddleCluster — Extensible Plugin Architecture & Lifecycle Hook System
-======================================================================
-v4.29.0
-
-Provides a standardized, decoupled plugin framework for HuddleCluster.
-Third-party developers, observability providers, alerting systems,
-and custom infrastructure components can hook directly into master
-and agent lifecycles without monkey-patching or modifying core logic.
-
-Features:
-  - HuddlePlugin: Abstract base class for lifecycle extensions.
-  - PluginRegistry: Thread-safe discovery, ordering, and execution manager.
-  - Lifecycle Hooks:
-      * on_plugin_loaded(master)
-      * on_node_join(node_record)
-      * on_node_heartbeat(node_id, metrics)
-      * on_node_dead(node_record)
-      * on_node_leave(node_record)
-      * on_thermal_eviction(server_id, reason, metrics)
-      * on_failover(old_leader, new_leader, term)
-      * on_cluster_shutdown()
-  - Zero performance regression: Exception-isolated async/sync dispatch.
-  - Built-in Example: WebhookAlertPlugin (HTTP alerting on cluster events).
-
-Author : Rahad Bhuiya
-Version: 4.29.0
-License: MIT
+Plugin registry and lifecycle hooks for extending HuddleCluster.
 """
 
 from __future__ import annotations
@@ -42,18 +16,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Type
 logger = logging.getLogger("HuddleCluster.Plugin")
 
 
-
-# Base Plugin Abstract Interface
-
-
 class HuddlePlugin(abc.ABC):
-    """
-    Abstract base class for all HuddleCluster extensions.
-
-    Subclasses can override any combination of lifecycle hook methods.
-    Exceptions raised within a plugin are safely trapped and logged by the
-    PluginRegistry to guarantee cluster orchestrator stability.
-    """
+    """Abstract base class for all HuddleCluster extensions."""
 
     @property
     def name(self) -> str:
@@ -71,7 +35,6 @@ class HuddlePlugin(abc.ABC):
         return "Custom HuddleCluster Plugin"
 
 
-    # Lifecycle Hooks
   
 
     def on_load(self, master: Any) -> None:
@@ -115,10 +78,6 @@ class HuddlePlugin(abc.ABC):
     ) -> None:
         """Called when Raft HA leader changes during failover."""
         pass
-
-
-
-# Plugin Registry Manager
 
 
 class PluginRegistry:
@@ -199,9 +158,6 @@ class PluginRegistry:
             ]
 
 
-    # Dispatchers with Exception Isolation
-
-
     def dispatch_node_join(self, node: Any) -> None:
         self._dispatch("on_node_join", node)
 
@@ -253,10 +209,6 @@ class PluginRegistry:
                         "Plugin '%s' raised an unhandled exception in '%s'",
                         p.name, hook_name,
                     )
-
-
-
-# Built-in Standard Plugin: WebhookAlertPlugin
 
 
 class WebhookAlertPlugin(HuddlePlugin):

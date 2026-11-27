@@ -14,9 +14,6 @@ from huddle_cluster_pkg.cluster_master            import MasterNode
 from huddle_cluster_pkg.cluster_service_discovery import ServiceDiscovery
 
 
-
-# Helpers
-
 def _free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
     return p
@@ -77,10 +74,6 @@ def _make_sd(**kwargs) -> ServiceDiscovery:
     return ServiceDiscovery(**defaults)
 
 
-
-# Unit tests: ServiceDiscovery API without master
-
-
 class TestServiceDiscoveryUnit:
     def test_announce_and_services_list(self):
         sd = _make_sd()
@@ -119,10 +112,6 @@ class TestServiceDiscoveryUnit:
         sd.announce("n1", "cache")
         summary = sd.summary()
         assert "cache" in summary["services"]
-
-
-
-# Integration tests via MasterNode
 
 
 class TestServiceDiscoveryHttp:
@@ -182,7 +171,7 @@ class TestServiceDiscoveryHttp:
         m = _make_master(sd=sd)
         try:
             _join(m.port, "web-1", services=["web", "api"])
-            time.sleep(0.6)   # wait for refresh cycle
+            time.sleep(0.6)
             data = _get(m.port, "/discovery/services")
             assert "web" in data["services"]
             assert "api" in data["services"]
@@ -197,7 +186,7 @@ class TestServiceDiscoveryHttp:
             r = _post(m.port, "/discovery/announce",
                        {"node_id": "dead-svc", "service": "cache"})
             assert r["ok"] is True
-            time.sleep(0.6)   # node times out
+            time.sleep(0.6)
             data = _get(m.port, "/discovery/services/cache")
             assert data["alive_count"] == 0
         finally:
@@ -266,9 +255,9 @@ class TestServiceDiscoveryHttp:
             _join(m.port, "dying-node")
             _post(m.port, "/discovery/announce",
                    {"node_id": "dying-node", "service": "auth"})
-            time.sleep(0.3)   # let service come up first
-            time.sleep(0.6)   # let node die
-            time.sleep(0.5)   # give refresh a cycle to detect the down
+            time.sleep(0.3)
+            time.sleep(0.6)
+            time.sleep(0.5)
             assert "auth" in down_events
         finally:
             m.stop()
@@ -297,17 +286,12 @@ class TestServiceDiscoveryHttp:
             m.stop()
 
 
-
-# DNS responder tests (standalone — no MasterNode needed)
-
-
 class TestDnsResponder:
     def test_dns_responds_to_a_record_query(self):
         port = _free_port()
         sd = ServiceDiscovery(dns_port=port, dns_domain="test.local",
                                refresh_interval_sec=60)
 
-        # Manually attach a minimal stub master
         class _FakeMaster:
             _lock = __import__("threading").Lock()
             _nodes = {}
@@ -321,14 +305,12 @@ class TestDnsResponder:
         time.sleep(0.1)
 
         try:
-            # Build a minimal DNS A-record query for api.test.local
             txn_id  = b"\x12\x34"
-            flags   = b"\x01\x00"   # standard query
+            flags   = b"\x01\x00"
             counts  = b"\x00\x01\x00\x00\x00\x00\x00\x00"
-            # QNAME: 3 api 4 test 5 local 0
             qname   = b"\x03api\x04test\x05local\x00"
-            qtype   = b"\x00\x01"   # A
-            qclass  = b"\x00\x01"   # IN
+            qtype   = b"\x00\x01"
+            qclass  = b"\x00\x01"
             query   = txn_id + flags + counts + qname + qtype + qclass
 
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -337,9 +319,7 @@ class TestDnsResponder:
             response, _ = sock.recvfrom(512)
             sock.close()
 
-            # Response transaction ID should match
             assert response[:2] == txn_id
-            # Flags byte 2 bit 7 set = it's a response
             assert response[2] & 0x80
 
         finally:
@@ -361,7 +341,6 @@ class TestDnsResponder:
         time.sleep(0.1)
 
         try:
-            # Query for api.wrong.domain — should get no response
             txn_id  = b"\xab\xcd"
             flags   = b"\x01\x00"
             counts  = b"\x00\x01\x00\x00\x00\x00\x00\x00"
@@ -377,7 +356,7 @@ class TestDnsResponder:
                 sock.recvfrom(512)
                 assert False, "Should not have received a response"
             except socket.timeout:
-                pass   # expected
+                pass
             finally:
                 sock.close()
         finally:

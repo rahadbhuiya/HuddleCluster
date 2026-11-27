@@ -1,14 +1,3 @@
-"""
-Unit tests for HuddleCluster AI/LLM Token-Aware Routing & Streaming (v4.20.0)
-=============================================================================
-Verifies:
-1. Token accounting: Prompt and completion tokens accurately recorded on server metrics.
-2. Token thermal penalty: Long-context generations raise server temperature proportionally.
-3. Streaming TTFT and ITL telemetry: Rolling TTFT and ITL windows calculate averages and P95.
-4. Hedged LLM Gateway: Speculative execution triggers when primary TTFT stalls.
-5. Telemetry and Prometheus metrics: llm_status() and Prometheus gauge/counter metrics.
-"""
-
 import time
 import unittest
 
@@ -60,7 +49,6 @@ class TestLLMRouting(unittest.TestCase):
         """Large token batches increase server temperature proportionally."""
         initial_temp = self.gpu1.temperature
         self.cluster.record_tokens(self.gpu1, prompt_tokens=200, completion_tokens=100)
-        # Expected increase: 300 * 0.001 = 0.3
         self.assertAlmostEqual(self.gpu1.temperature, initial_temp + 0.3, places=3)
 
     def test_streaming_ttft_and_itl_tracking(self):
@@ -91,10 +79,10 @@ class TestLLMRouting(unittest.TestCase):
         """When primary GPU node stalls past TTFT threshold, coolest backup GPU responds."""
         def stalled_primary_llm_call(server: Server):
             if server.id == "gpu-1":
-                time.sleep(0.12)  # stalled TTFT
+                time.sleep(0.12)
                 return f"slow_{server.id}"
             else:
-                time.sleep(0.005)  # fast coolest backup
+                time.sleep(0.005)
                 return f"fast_{server.id}"
 
         res = self.cluster.hedged_llm_request(
@@ -105,7 +93,6 @@ class TestLLMRouting(unittest.TestCase):
             timeout_ms=500.0,
         )
         self.assertEqual(res, "fast_gpu-2")
-        # Backup server token consumption recorded
         self.assertEqual(self.gpu2.metrics.total_tokens_processed, 120)
 
     def test_llm_status_and_prometheus_metrics(self):

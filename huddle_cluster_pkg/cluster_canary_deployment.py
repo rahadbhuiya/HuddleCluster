@@ -1,40 +1,5 @@
 """
-HuddleCluster — Canary Deployment
-====================================
-Weight-based traffic splitting that lets you gradually shift requests from
-stable nodes to a canary (new-version) pool.
-
-Workflow
---------
-1. Tag canary nodes via metadata (``canary=true``) or runtime announce.
-2. ``POST /v1/canary/start`` with ``{"weight": 5}`` → 5 % of picks go to
-   canary nodes.
-3. Monitor metrics.  Use ``POST /v1/canary/advance`` to step the weight up
-   (5 → 25 → 50 → 100), or ``POST /v1/canary/abort`` to send all traffic
-   back to stable nodes immediately.
-4. At weight 100 all traffic goes to canary.  Call ``promote`` to make
-   canary nodes permanent and clear the deployment.
-
-Selection model
----------------
-The canary manager wraps ``ClusterScheduler.pick()``.  On each call it
-decides — based on the current weight — whether to draw from the canary
-pool or the stable pool using a simple probabilistic split.  The scheduler's
-thermal fitness and circuit-breaker/rate-limiter exclusions still apply
-within each pool; the canary manager only controls which pool the scheduler
-selects from.
-
-REST endpoints (mounted when ``canary=ClusterCanaryDeployment(...)``):
-
-    POST /v1/canary/start      → begin deployment with initial weight
-    GET  /v1/canary/status     → current weight, pool sizes, history
-    POST /v1/canary/advance    → step weight up to next level
-    POST /v1/canary/promote    → graduate canary to stable; end deployment
-    POST /v1/canary/abort      → return all traffic to stable immediately
-
-Author : Rahad Bhuiya
-Version: 4.2.0
-License: MIT
+Weight-based canary traffic splitting between stable and canary node pools.
 """
 
 from __future__ import annotations
@@ -47,7 +12,6 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
-# Deployment phases
 PHASE_IDLE      = "idle"
 PHASE_ACTIVE    = "active"
 PHASE_PROMOTED  = "promoted"
@@ -73,41 +37,7 @@ class CanaryEvent:
 
 
 class ClusterCanaryDeployment:
-    """
-    Canary deployment manager for HuddleCluster.
-
-    Attach to a MasterNode and wire with ClusterScheduler::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_scheduler        import ClusterScheduler
-        from huddle_cluster_pkg.cluster_canary_deployment import ClusterCanaryDeployment
-
-        canary    = ClusterCanaryDeployment(
-            stable_tag="stable",
-            canary_tag="canary",
-            weight_steps=[5, 25, 50, 100],
-            on_promote=lambda: finalize_deploy(),
-            on_abort=lambda: rollback(),
-        )
-        scheduler = ClusterScheduler(canary=canary)
-        master    = MasterNode(
-            port=7070,
-            scheduler=scheduler,
-            canary=canary,
-        )
-        master.start()
-
-    Tag nodes via metadata::
-
-        huddle-cluster agent start --id web-v2-1 --meta canary=true
-        huddle-cluster agent start --id web-v1-1 --meta stable=true  # or simply no tag
-
-    Then kick off a deployment::
-
-        curl -X POST http://localhost:7070/v1/canary/start   -d '{"weight": 5}'
-        curl -X POST http://localhost:7070/v1/canary/advance
-        curl -X POST http://localhost:7070/v1/canary/promote
-    """
+    """Canary deployment manager for HuddleCluster."""
 
     def __init__(
         self,
@@ -118,19 +48,7 @@ class ClusterCanaryDeployment:
         on_abort: Optional[Callable[[], None]] = None,
         on_weight_change: Optional[Callable[[float], None]] = None,
     ) -> None:
-        """
-        Args:
-            stable_tag:       Metadata key whose value marks stable nodes.
-                              Nodes whose metadata does NOT contain ``canary_tag``
-                              are treated as stable automatically.
-            canary_tag:       Metadata key (``canary=true``) marking new nodes.
-            weight_steps:     Ordered list of traffic percentages to step
-                              through.  Default: [5, 25, 50, 100].
-            on_promote:       Callback when deployment is promoted (weight=100
-                              and promote() is called).
-            on_abort:         Callback when deployment is aborted.
-            on_weight_change: Callback(new_weight) on every weight adjustment.
-        """
+        """Args:"""
         self.stable_tag   = stable_tag
         self.canary_tag   = canary_tag
         self.weight_steps = list(weight_steps or [5, 25, 50, 100])
@@ -141,16 +59,14 @@ class ClusterCanaryDeployment:
 
         self._lock     = threading.RLock()
         self._phase    = PHASE_IDLE
-        self._weight: float = 0.0          # 0–100 % to canary pool
+        self._weight: float = 0.0
         self._step_idx: int = 0
         self._history: List[CanaryEvent] = []
 
-        # Runtime-announced canary node IDs (in addition to metadata tags)
         self._canary_ids: Set[str] = set()
         self._master: Optional[Any] = None
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any) -> None:
@@ -158,10 +74,9 @@ class ClusterCanaryDeployment:
         logger.info("ClusterCanaryDeployment attached (steps=%s)", self.weight_steps)
 
     def stop(self) -> None:
-        pass   # no background thread
+        pass
 
     
-    # Deployment control
     
 
     def start(self, weight: Optional[float] = None) -> bool:
@@ -188,10 +103,9 @@ class ClusterCanaryDeployment:
         with self._lock:
             if self._phase != PHASE_ACTIVE:
                 return False
-            # Find next step above current weight
             next_steps = [s for s in self.weight_steps if s > self._weight]
             if not next_steps:
-                return False   # already at maximum
+                return False
             self._weight   = float(next_steps[0])
             self._step_idx += 1
             self._record("advance", self._weight, f"stepped to {self._weight:.0f}%")
@@ -283,27 +197,20 @@ class ClusterCanaryDeployment:
         }
 
     
-    # Scheduler integration
     
 
     def pick_pool(
         self,
         nodes: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
-        """
-        Given a list of eligible nodes, return the pool the scheduler should
-        draw from this call: canary pool or stable pool, chosen probabilistically
-        based on the current weight.
-
-        Returns the full list unchanged when the deployment is idle/aborted.
-        """
+        """Given a list of eligible nodes, return the pool the scheduler should draw from this call: canary pool or stable pool, chosen probabilistically based on the current weight."""
         with self._lock:
             phase  = self._phase
             weight = self._weight
             canary_ids = set(self._canary_ids)
 
         if phase not in (PHASE_ACTIVE, PHASE_PROMOTED):
-            return nodes   # no deployment — use full pool
+            return nodes
 
         canary = [
             n for n in nodes
@@ -319,13 +226,11 @@ class ClusterCanaryDeployment:
         if not stable:
             return canary
 
-        # Weighted coin flip: weight% of calls go to canary
         if random.uniform(0, 100) < weight:
             return canary
         return stable
 
     
-    # Internal helpers
     
 
     def _is_canary(

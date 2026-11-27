@@ -99,18 +99,15 @@ class TestClusterWebhooksUnit(unittest.TestCase):
         self.assertEqual(sub.url, "http://127.0.0.1:9090/hook")
         self.assertEqual(sub.events, ["node.joined", "node.dead"])
 
-        # Check list with masked secret
         subs = wh.list_subscriptions(mask_secret=True)
         self.assertEqual(len(subs), 1)
         self.assertEqual(subs[0]["secret"], "********")
         self.assertEqual(subs[0]["headers"]["X-Custom"], "test")
 
-        # Get subscription
         single = wh.get_subscription(sub.webhook_id, mask_secret=False)
         self.assertIsNotNone(single)
         self.assertEqual(single["secret"], "super-secret-key")
 
-        # Unregister
         ok = wh.unregister(sub.webhook_id)
         self.assertTrue(ok)
         self.assertEqual(len(wh.list_subscriptions()), 0)
@@ -157,7 +154,6 @@ class TestClusterWebhooksDelivery(unittest.TestCase):
             dispatched = wh.dispatch("node.joined", {"node_id": "test-node-1", "port": 8080})
             self.assertEqual(dispatched, 1)
 
-            # Wait for worker delivery
             timeout = time.time() + 3.0
             while not self.receiver.received_requests and time.time() < timeout:
                 time.sleep(0.05)
@@ -169,12 +165,10 @@ class TestClusterWebhooksDelivery(unittest.TestCase):
             self.assertEqual(req["headers"]["X-Huddle-Event"], "node.joined")
             self.assertEqual(req["headers"]["X-Custom-Header"], "HuddleVal")
 
-            # Verify HMAC-SHA256 signature
             raw_body = req["raw_body"]
             expected_sig = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
             self.assertEqual(req["headers"]["X-Huddle-Signature"], expected_sig)
 
-            # Check delivery history
             deliveries = wh.deliveries()
             self.assertEqual(len(deliveries), 1)
             self.assertEqual(deliveries[0]["status"], "success")
@@ -192,12 +186,10 @@ class TestClusterWebhooksDelivery(unittest.TestCase):
         try:
             wh.dispatch("node.dead", {"node_id": "failed-node"})
 
-            # Wait for retries to complete
             timeout = time.time() + 3.0
             while len(self.receiver.received_requests) < 2 and time.time() < timeout:
                 time.sleep(0.05)
 
-            # Should have made 2 attempts
             self.assertEqual(len(self.receiver.received_requests), 2)
 
             time.sleep(0.1)
@@ -234,12 +226,10 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         self.receiver.stop()
 
     def test_webhooks_rest_api_crud_and_rbac(self):
-        # 1. Viewer key can read webhooks list
         code, body = _http_request(self.port, "GET", "/v1/webhooks", api_key="viewer-key")
         self.assertEqual(code, 200)
         self.assertEqual(body["count"], 0)
 
-        # 2. Viewer key cannot register (lacks webhooks:write)
         code, body = _http_request(
             self.port, "POST", "/v1/webhooks",
             body={"url": self.receiver.url, "events": ["*"]},
@@ -247,7 +237,6 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         )
         self.assertEqual(code, 403)
 
-        # 3. Admin key can register webhook
         code, body = _http_request(
             self.port, "POST", "/v1/webhooks",
             body={"url": self.receiver.url, "events": ["*"], "secret": "sec123"},
@@ -258,12 +247,10 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         wh_id = body["webhook"]["webhook_id"]
         self.assertEqual(body["webhook"]["secret"], "********")
 
-        # 4. Get single webhook
         code, body = _http_request(self.port, "GET", f"/v1/webhooks/{wh_id}", api_key="viewer-key")
         self.assertEqual(code, 200)
         self.assertEqual(body["webhook"]["webhook_id"], wh_id)
 
-        # 5. Dispatch synthetic test ping
         code, body = _http_request(
             self.port, "POST", "/v1/webhooks/test",
             body={"webhook_id": wh_id},
@@ -272,7 +259,6 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["dispatched_to"], 1)
 
-        # Wait for receiver to catch test ping
         timeout = time.time() + 3.0
         while not self.receiver.received_requests and time.time() < timeout:
             time.sleep(0.05)
@@ -280,26 +266,21 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         self.assertEqual(len(self.receiver.received_requests), 1)
         self.assertEqual(self.receiver.received_requests[0]["body"]["event"], EVENT_WEBHOOK_TEST)
 
-        # 6. Check deliveries endpoint
         code, body = _http_request(self.port, "GET", "/v1/webhooks/deliveries", api_key="viewer-key")
         self.assertEqual(code, 200)
         self.assertGreaterEqual(body["count"], 1)
         self.assertEqual(body["deliveries"][0]["status"], "success")
 
-        # 7. Delete webhook
         code, body = _http_request(self.port, "DELETE", f"/v1/webhooks/{wh_id}", api_key="admin-key")
         self.assertEqual(code, 200)
         self.assertTrue(body["ok"])
 
-        # Check list is empty
         code, body = _http_request(self.port, "GET", "/v1/webhooks", api_key="viewer-key")
         self.assertEqual(body["count"], 0)
 
     def test_lifecycle_event_hook_triggers_webhook(self):
-        # Register receiver URL
         self.webhooks.register(url=self.receiver.url, events=[EVENT_NODE_JOINED])
 
-        # Simulate agent join
         code, body = _http_request(
             self.port, "POST", "/v1/nodes/join",
             body={"node_id": "test-live-agent", "address": "127.0.0.1", "port": 8888},
@@ -307,7 +288,6 @@ class TestMasterNodeWebhooksIntegration(unittest.TestCase):
         )
         self.assertEqual(code, 200)
 
-        # Wait for webhook delivery
         timeout = time.time() + 3.0
         while not self.receiver.received_requests and time.time() < timeout:
             time.sleep(0.05)

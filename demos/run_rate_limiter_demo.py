@@ -1,17 +1,11 @@
-"""
-Rate limiter demo — 3 nodes, deliberately small token buckets
-(capacity=5, refill=1/sec) so you can exhaust them with a quick burst
-and watch the scheduler start excluding rate-limited nodes.
-
-Usage: python run_rate_limiter_demo.py
-"""
+"""Rate limiter demo - 3 nodes, deliberately small token buckets"""
 from huddle_cluster_pkg import MasterNode, ClusterScheduler, ClusterRateLimiter
 import threading
 import time
 
 limiter = ClusterRateLimiter(
-    capacity=5,        # small on purpose — easy to burst through
-    refill_rate=1.0,   # 1 token/sec — recovery is slow enough to see
+    capacity=5,
+    refill_rate=1.0,
     on_rate_limited=lambda node_id: print(f"[EVENT] '{node_id}' rate-limited (bucket empty)"),
 )
 scheduler = ClusterScheduler(rate_limiter=limiter)

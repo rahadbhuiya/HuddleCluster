@@ -1,23 +1,3 @@
-"""
-Unit tests for GPUSensorReader and multi-GPU support (v4.25.0)
-==============================================================
-All GPU tests use unittest.mock to patch pynvml — no physical GPU required.
-
-Covers:
-  1. _GPUDeviceStats dataclass defaults.
-  2. GPUSensorReader.gpu_count() via NVML mock.
-  3. GPUSensorReader.read_all_gpus() — single GPU, multi-GPU.
-  4. GPUSensorReader.get_gpu_summary() — aggregated fields, empty case.
-  5. GPUSensorReader.gpu_eviction_score() — temp + VRAM + power weighting.
-  6. GPUSensorReader.should_evict_for_gpu() — threshold guards.
-  7. HardwareTelemetry new fields: gpu_count, gpu_eviction_score.
-  8. HardwareTelemetryManager.record_telemetry() with gpu_count / gpu_eviction_score.
-  9. HardwareTelemetryManager.get_overheated_servers() filtering.
- 10. HardwareTelemetryManager.telemetry_status() contains new fields.
- 11. Backward compat — existing HardwareSensorReader.calculate_hardware_stress().
- 12. No-GPU fallback — empty list / zero score when no GPU available.
-"""
-
 import unittest
 from unittest.mock import MagicMock, patch
 from dataclasses import fields as dc_fields
@@ -31,10 +11,6 @@ from huddle_cluster_pkg.hardware_sensors import (
 )
 
 
-
-# Helpers
-
-
 def _mock_nvml_device(temp=60.0, util=50.0, used_mb=4096.0, total_mb=8192.0, pwr_mw=None):
     """Return a mock pynvml device handle with realistic attribute structure."""
     handle = MagicMock()
@@ -44,12 +20,8 @@ def _mock_nvml_device(temp=60.0, util=50.0, used_mb=4096.0, total_mb=8192.0, pwr
     mem_info.used  = int(used_mb * 1024 * 1024)
     mem_info.total = int(total_mb * 1024 * 1024)
 
-    handle.__class__ = object  # avoid isinstance checks
+    handle.__class__ = object
     return handle, temp, util_rates, mem_info, pwr_mw
-
-
-
-# 1. _GPUDeviceStats dataclass
 
 
 class TestGPUDeviceStatsDataclass(unittest.TestCase):
@@ -67,10 +39,6 @@ class TestGPUDeviceStatsDataclass(unittest.TestCase):
         d = _GPUDeviceStats(index=1, name="RTX 4090", temp_c=72.0, vram_ratio=0.85)
         self.assertEqual(d.name, "RTX 4090")
         self.assertAlmostEqual(d.vram_ratio, 0.85)
-
-
-
-# 2–3. GPUSensorReader — gpu_count and read_all_gpus
 
 
 class TestGPUSensorReaderNVML(unittest.TestCase):
@@ -117,10 +85,6 @@ class TestGPUSensorReaderNVML(unittest.TestCase):
         with patch.dict(sys.modules, {"pynvml": fake_nvml}):
             count = reader.gpu_count()
         self.assertEqual(count, 3)
-
-
-
-# 4. get_gpu_summary
 
 
 class TestGetGPUSummary(unittest.TestCase):
@@ -183,10 +147,6 @@ class TestGetGPUSummary(unittest.TestCase):
         self.assertAlmostEqual(s["used_vram_mb"],  10240.0, places=0)
 
 
-
-# 5. gpu_eviction_score
-
-
 class TestGPUEvictionScore(unittest.TestCase):
 
     def _reader_with_devices(self, devices):
@@ -210,7 +170,6 @@ class TestGPUEvictionScore(unittest.TestCase):
         self.assertLess(score, 0.5)
 
     def test_hot_gpu_high_score(self):
-        # At throttle temp (82°C) + high VRAM → score near 1.0
         devices = [_GPUDeviceStats(index=0, temp_c=82.0, vram_ratio=0.95)]
         reader = self._reader_with_devices(devices)
         score = reader.gpu_eviction_score()
@@ -232,10 +191,6 @@ class TestGPUEvictionScore(unittest.TestCase):
         score = reader.gpu_eviction_score()
         self.assertLessEqual(score, 1.0)
         self.assertGreaterEqual(score, 0.0)
-
-
-
-# 6. should_evict_for_gpu
 
 
 class TestShouldEvictForGPU(unittest.TestCase):
@@ -270,11 +225,6 @@ class TestShouldEvictForGPU(unittest.TestCase):
         self.assertFalse(reader.should_evict_for_gpu())
 
 
-
-# 7. HardwareTelemetry new fields
-
-
-
 class TestHardwareTelemetryNewFields(unittest.TestCase):
 
     def test_new_fields_have_defaults(self):
@@ -288,10 +238,6 @@ class TestHardwareTelemetryNewFields(unittest.TestCase):
         self.assertEqual(t.gpu_count, 2)
         self.assertAlmostEqual(t.gpu_eviction_score, 0.85)
 
-
-
-
-# 8–10. HardwareTelemetryManager
 
 class TestHardwareTelemetryManagerV425(unittest.TestCase):
 
@@ -340,10 +286,6 @@ class TestHardwareTelemetryManagerV425(unittest.TestCase):
         self.assertIn("s1", hot_loose)
 
 
-
-# 11. Backward compatibility — HardwareSensorReader
-
-
 class TestHardwareSensorReaderBackwardCompat(unittest.TestCase):
 
     def setUp(self):
@@ -364,11 +306,6 @@ class TestHardwareSensorReaderBackwardCompat(unittest.TestCase):
         temp = self.reader.read_local_cpu_temperature()
         self.assertIsInstance(temp, float)
         self.assertGreater(temp, 0.0)
-
-
-
-
-# 12. No-GPU fallback
 
 
 class TestNoGPUFallback(unittest.TestCase):

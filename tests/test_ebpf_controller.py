@@ -1,14 +1,3 @@
-"""
-Unit tests for HuddleCluster Linux eBPF/XDP Data Plane (v4.21.0)
-================================================================
-Verifies:
-1. IP conversion helper: IPv4 dotted-quad to 32-bit network-byte-order integer.
-2. BPF Map synchronization: Active inner-ring nodes correctly serialized into BPF table.
-3. Live rotation synchronization: Ring rotations automatically update eBPF map state.
-4. Fallback handling: Graceful userspace emulation mode on non-Linux OS or without root.
-5. Telemetry & diagnostics: ebpf_status() and Prometheus active server gauge exposition.
-"""
-
 import unittest
 
 from huddle_cluster import HuddleCluster, Position, Server
@@ -31,7 +20,6 @@ class TestEBPFDataPlane(unittest.TestCase):
         val = self.dataplane.ip_to_int("192.168.1.10")
         self.assertIsInstance(val, int)
         self.assertGreater(val, 0)
-        # Invalid IP returns 0
         self.assertEqual(self.dataplane.ip_to_int("invalid_ip"), 0)
 
 
@@ -46,11 +34,10 @@ class TestEBPFDataPlane(unittest.TestCase):
         self.assertEqual(len(status["active_table"]), 2)
 
 
-        # Check serialized attributes
         entry0 = status["active_table"][0]
         self.assertEqual(entry0["id"], "s1")
         self.assertEqual(entry0["port"], 8080)
-        self.assertEqual(entry0["temperature"], 250)  # fixed-point * 1000
+        self.assertEqual(entry0["temperature"], 250)
         self.assertEqual(entry0["weight"], 1)
         
 
@@ -75,22 +62,18 @@ class TestEBPFDataPlane(unittest.TestCase):
         cluster._inner_ring.append(s2)
         cluster._outer_ring.append(s3)
 
-        # Sync inner ring
         synced = cluster.sync_ebpf()
         self.assertEqual(synced, 2)
 
-        # Health report exposition
         report = cluster.health_report()
         self.assertIn("ebpf", report)
         self.assertEqual(report["ebpf"]["interface"], "eth1")
         self.assertEqual(report["ebpf"]["active_server_count"], 2)
 
-        # Forwarding packet simulation
         cluster._ebpf_dataplane.record_forwarded_packet(server_index=0)
         status = cluster.ebpf_status()
         self.assertEqual(status["total_packets_forwarded"], 1)
 
-        # Prometheus metrics exposition
         metrics = cluster.prometheus_metrics()
         self.assertIn("huddle_ebpf_active_servers 2", metrics)
         self.assertIn("huddle_ebpf_packets_forwarded_total 1", metrics)

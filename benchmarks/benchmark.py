@@ -1,23 +1,4 @@
-"""
-HuddleCluster Benchmark Suite v1.1.0
-======================================
-Compares HuddleCluster vs Round Robin vs Least Connections across 4 scenarios:
-  1. Normal Load     — balanced traffic, all servers healthy
-  2. Slow Server     — one server degrades mid-benchmark (5x latency)
-  3. Traffic Spike   — sudden 3x burst then back to normal
-  4. Server Failure  — one server dies completely mid-benchmark
-
-KEY FIX (v1.1.0):
-  record_latency() is now called after every HuddleCluster request.
-  This closes the feedback loop — cluster detects slow servers automatically.
-
-Run:
-  python benchmark.py
-
-Output:
-  - Console summary table with % improvement over Round Robin
-  - benchmark_results.png  (4-scenario × 4-metric chart)
-"""
+"""HuddleCluster Benchmark Suite v1.1.0"""
 
 import random
 import statistics
@@ -33,31 +14,26 @@ sys.path.insert(0, ".")
 from huddle_cluster import create_cluster, HuddleCluster, Server, ServerMetrics
 
 
-
-# Fake Server — simulates a real upstream with tunable behaviour
-
-
 class FakeServer:
     def __init__(self, server_id: str, base_latency_ms: float = 15.0):
         self.id                 = server_id
         self.base_latency       = base_latency_ms
         self.active_connections = 0
         self.total_requests     = 0
-        self.is_slow            = False   # 5x latency when True
-        self.is_dead            = False   # simulates crash
+        self.is_slow            = False
+        self.is_dead            = False
         self._lock              = threading.Lock()
 
     def handle_request(self) -> float:
         """Simulate handling one request. Returns observed latency in ms."""
         if self.is_dead:
-            time.sleep(0.5)           # dead server = long timeout
+            time.sleep(0.5)
             return 500.0
 
         with self._lock:
             self.active_connections += 1
             self.total_requests     += 1
 
-        # Latency increases with concurrent load (realistic)
         load_penalty = self.active_connections * 2.0
         base         = self.base_latency * 5.0 if self.is_slow else self.base_latency
         latency_ms   = max(1.0, base + load_penalty + random.gauss(0, 3))
@@ -72,10 +48,6 @@ class FakeServer:
         self.total_requests     = 0
         self.is_slow            = False
         self.is_dead            = False
-
-
-
-# Balancers — Round Robin & Least Connections
 
 
 class RoundRobin:
@@ -99,16 +71,12 @@ class LeastConnections:
         return min(self.servers, key=lambda s: s.active_connections)
 
 
-
-# Generic Benchmark Runner
-
-
 def run_benchmark(
     get_server_fn,
     fake_servers,
     num_requests  = 400,
     concurrency   = 20,
-    inject_fn     = None,    # optional: called at halfway mark
+    inject_fn     = None,
 ) -> dict:
     """
     Send `num_requests` requests concurrently (`concurrency` at a time).
@@ -131,7 +99,6 @@ def run_benchmark(
     batch_size   = concurrency
 
     for start in range(0, num_requests, batch_size):
-        # Inject failure / slowdown halfway through
         if not injected and start >= halfway and inject_fn:
             inject_fn(fake_servers)
             injected = True
@@ -174,7 +141,6 @@ def run_huddle_benchmark(
         fake   = next((f for f in fake_servers if f.id == server.id), fake_servers[0])
         lat    = fake.handle_request()
 
-        # ← KEY: feed observed latency back into the cluster
         cluster.record_latency(server, lat)
 
         with lock:
@@ -226,25 +192,18 @@ def fresh_cluster(servers, **kwargs):
     return c
 
 
-
-# SCENARIO 1 — Normal Load
-
-
 def scenario_normal():
     print("\n  SCENARIO 1: Normal Load (baseline)")
     N = 400
 
-    # Round Robin
     fake = fresh_servers()
     rr_r = run_benchmark(RoundRobin(fake).get_server, fake, N)
     rr_r["fairness"] = gini(rr_r["distribution"])
 
-    # Least Connections
     fake = fresh_servers()
     lc_r = run_benchmark(LeastConnections(fake).get_server, fake, N)
     lc_r["fairness"] = gini(lc_r["distribution"])
 
-    # HuddleCluster
     fake    = fresh_servers()
     cluster = fresh_cluster(fake)
     cluster.start(rotation_interval_sec=0.3)
@@ -256,10 +215,6 @@ def scenario_normal():
     return rr_r, lc_r, hc_r
 
 
-
-# SCENARIO 2 — One Server Goes Slow at Halfway
-
-
 def scenario_slow_server():
     print("\n  SCENARIO 2: Slow Server (5x latency at halfway mark)")
     N = 400
@@ -268,17 +223,14 @@ def scenario_slow_server():
         print("     ⚡ s2 is now 5x SLOW")
         fake_servers[2].is_slow = True
 
-    # Round Robin
     fake = fresh_servers()
     rr_r = run_benchmark(RoundRobin(fake).get_server, fake, N, inject_fn=inject_slow)
     rr_r["fairness"] = gini(rr_r["distribution"])
 
-    # Least Connections
     fake = fresh_servers()
     lc_r = run_benchmark(LeastConnections(fake).get_server, fake, N, inject_fn=inject_slow)
     lc_r["fairness"] = gini(lc_r["distribution"])
 
-    # HuddleCluster — with record_latency feedback, cluster detects slowness
     fake    = fresh_servers()
     cluster = fresh_cluster(fake)
     cluster.start(rotation_interval_sec=0.3)
@@ -288,8 +240,6 @@ def scenario_slow_server():
     hc_r["fairness"] = cluster.fairness_score()
 
     return rr_r, lc_r, hc_r
-
-# SCENARIO 3 — Traffic Spike (3x burst at halfway)
 
 
 def scenario_traffic_spike():
@@ -344,7 +294,7 @@ def scenario_traffic_spike():
                 return
             fake = next((f for f in fake_servers if f.id == server.id), fake_servers[0])
             lat  = fake.handle_request()
-            cluster.record_latency(server, lat)   # ← feedback
+            cluster.record_latency(server, lat)
             with lock:
                 latencies.append(lat)
 
@@ -391,9 +341,6 @@ def scenario_traffic_spike():
     return rr_r, lc_r, hc_r
 
 
-# SCENARIO 4 — Server Failure (crash at halfway)
-
-
 def scenario_server_failure():
     print("\n  SCENARIO 4: Server Failure (s1 crashes at halfway mark)")
     N = 300
@@ -402,17 +349,14 @@ def scenario_server_failure():
         print("     ⚡ s1 is DEAD")
         fake_servers[1].is_dead = True
 
-    # Round Robin
     fake = fresh_servers()
     rr_r = run_benchmark(RoundRobin(fake).get_server, fake, N, inject_fn=inject_failure)
     rr_r["fairness"] = gini(rr_r["distribution"])
 
-    # Least Connections
     fake = fresh_servers()
     lc_r = run_benchmark(LeastConnections(fake).get_server, fake, N, inject_fn=inject_failure)
     lc_r["fairness"] = gini(lc_r["distribution"])
 
-    # HuddleCluster — high latency from dead server pushes it out
     fake    = fresh_servers()
     cluster = fresh_cluster(fake)
     cluster.start(rotation_interval_sec=0.3)
@@ -422,10 +366,6 @@ def scenario_server_failure():
     hc_r["fairness"] = cluster.fairness_score()
 
     return rr_r, lc_r, hc_r
-
-
-
-# Summary Table
 
 
 def print_summary(all_results, names):
@@ -452,10 +392,6 @@ def print_summary(all_results, names):
 
     print("=" * 72)
     print("  GOOD = HuddleCluster better by >3%   BAD = worse by >3%   OK = similar")
-
-
-
-# Charts
 
 
 def plot_results(all_results, names):
@@ -486,7 +422,6 @@ def plot_results(all_results, names):
                 edgecolor="white", linewidth=0.8, width=0.55,
             )
 
-            # % label on Huddle bar
             base = vals[0]
             if base > 0:
                 pct   = (base - vals[2]) / base * 100
@@ -502,7 +437,6 @@ def plot_results(all_results, names):
             ax.spines[["top", "right"]].set_visible(False)
             ax.tick_params(axis="x", labelsize=8)
 
-    # Distribution subplot row (extra row)
     fig2, axes2 = plt.subplots(1, n_scenarios, figsize=(22, 4))
     fig2.suptitle("Request Distribution per Server (Fairness)", fontsize=13, fontweight="bold")
     server_labels = [f"S{i}" for i in range(6)]
@@ -523,7 +457,6 @@ def plot_results(all_results, names):
         if col == 0:
             ax.legend(fontsize=8)
 
-    # Shared legend for latency chart
     patches = [mpatches.Patch(color=c, label=l) for l, c in COLORS.items()]
     fig.legend(handles=patches, loc="lower center", ncol=3,
                fontsize=10, bbox_to_anchor=(0.5, 0.01))
@@ -537,10 +470,6 @@ def plot_results(all_results, names):
     print("\n  Saved: benchmark_results.png")
     print("  Saved: benchmark_fairness.png")
     plt.show()
-
-
-
-# Main
 
 
 if __name__ == "__main__":

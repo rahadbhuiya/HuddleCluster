@@ -1,20 +1,4 @@
-"""
-Circuit breaker demo — one terminal, interactive.
-
-4 fake nodes, kept alive by a real background heartbeat thread (same
-approach as the canary demo). Each node's simulated error_rate is
-controlled by typing commands right in this terminal — no need for a
-second terminal for the failure-injection part (you'll still want a
-second terminal to watch /v1/breakers or GET /v1/scheduler/next).
-
-Commands (type at the prompt):
-  fail <node_id> <rate>   e.g. "fail web-2 0.9"  (90% error rate)
-  heal <node_id>          reset a node back to 0% errors
-  status                  print current breaker states
-  quit                    stop the demo
-
-Usage: python run_circuit_breaker_demo.py
-"""
+"""Circuit breaker demo - one terminal, interactive."""
 from huddle_cluster_pkg import (
     MasterNode, ClusterScheduler, ClusterCircuitBreaker,
 )
@@ -22,9 +6,9 @@ import threading
 import time
 
 breaker = ClusterCircuitBreaker(
-    trip_threshold=0.5,      # trip above 50% error rate
-    reset_timeout_sec=15.0,  # probe again after 15s (shortened for demo)
-    check_interval_sec=1.0,  # evaluate every 1s (shortened for demo)
+    trip_threshold=0.5,
+    reset_timeout_sec=15.0,
+    check_interval_sec=1.0,
     on_trip=lambda node_id, er: print(f"\n[EVENT] '{node_id}' TRIPPED (error_rate={er:.0%}) — excluded from scheduling\n"),
     on_reset=lambda node_id: print(f"\n[EVENT] '{node_id}' reset to CLOSED — back in rotation\n"),
 )

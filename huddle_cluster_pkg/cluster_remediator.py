@@ -1,9 +1,5 @@
 """
-HuddleCluster - Autonomous Thermal Auto-Remediation and Self-Healing Engine
-v4.22.0
-
-Provides closed-loop autonomous remediation when cluster servers experience
-cascading thermal overheating, circuit-breaker trips, or canary probe failures.
+Automated remediation loop for sustained thermal eviction or circuit-breaker trips.
 """
 
 from __future__ import annotations
@@ -78,7 +74,6 @@ class ClusterRemediator:
         self.policies:               List[RemediationPolicy]        = policies or []
         self._lock:                  threading.RLock                = threading.RLock()
 
-        # State tracking per server
         self._states:                Dict[str, RemediationState]    = {}
         self._eviction_counts:       Dict[str, int]                 = {}
         self._outer_ring_since:      Dict[str, float]               = {}
@@ -86,7 +81,6 @@ class ClusterRemediator:
         self._quarantined_servers:   Set[str]                       = set()
         self._remediation_history:   List[Dict[str, Any]]           = []
 
-        # Telemetry counters
         self._total_actions:         int                            = 0
         self._successful_actions:    int                            = 0
         self._failed_actions:        int                            = 0
@@ -122,7 +116,6 @@ class ClusterRemediator:
             count = self._eviction_counts.get(server_id, 0) + 1
             self._eviction_counts[server_id] = count
 
-            # Find matching consecutive overheat policy
             for policy in self.policies:
                 if not policy.enabled:
                     continue
@@ -227,7 +220,6 @@ class ClusterRemediator:
                 )
                 return False
 
-            # 1. Quarantine server
             self._quarantined_servers.add(server_id)
             self._states[server_id] = RemediationState.QUARANTINED
             self._attempt_timestamps.setdefault(server_id, []).append(time.time())
@@ -238,14 +230,12 @@ class ClusterRemediator:
             f"({policy.action_type.value}). Draining traffic for {policy.drain_period_s}s..."
         )
 
-        # 2. Execute action
         success = self._execute_action_payload(policy, server_id, details or {})
 
         with self._lock:
             if success:
                 self._successful_actions += 1
                 self._states[server_id] = RemediationState.HEALING
-                # Reset eviction streak upon successful action trigger
                 self._eviction_counts[server_id] = 0
             else:
                 self._failed_actions += 1

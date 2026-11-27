@@ -14,10 +14,6 @@ from huddle_cluster_pkg.cluster_scheduler    import ClusterScheduler
 from huddle_cluster_pkg.cluster_multi_region import MultiRegionManager
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -70,9 +66,6 @@ def _make_mr(**kwargs) -> MultiRegionManager:
     return MultiRegionManager(**defaults)
 
 
-# Unit tests: MultiRegionManager API without master
-
-
 class TestMultiRegionUnit:
     def test_announce_and_regions_list(self):
         mr = _make_mr()
@@ -106,10 +99,6 @@ class TestMultiRegionUnit:
     def test_preferred_nodes_without_master_returns_empty(self):
         mr = _make_mr()
         assert mr.preferred_nodes("us-east") == []
-
-
-
-# Integration tests via MasterNode
 
 
 class TestMultiRegionHttp:
@@ -183,7 +172,7 @@ class TestMultiRegionHttp:
             r = _post(m.port, "/regions/announce",
                        {"node_id": "dead-region-node", "region": "us-west"})
             assert r["ok"] is True
-            time.sleep(0.6)   # node times out
+            time.sleep(0.6)
             data = _get(m.port, "/regions/us-west")
             assert data["alive_count"] == 0
         finally:
@@ -230,8 +219,8 @@ class TestMultiRegionHttp:
             _post(m.port, "/regions/announce",
                    {"node_id": "dying-region-node", "region": "ca-central"})
             time.sleep(0.3)
-            time.sleep(0.6)   # let the node die
-            time.sleep(0.5)   # give refresh a cycle
+            time.sleep(0.6)
+            time.sleep(0.5)
             assert "ca-central" in down_events
         finally:
             m.stop()
@@ -258,10 +247,6 @@ class TestMultiRegionHttp:
             m.stop()
 
 
-
-# Integration tests: region-aware scheduling
-
-
 class TestRegionAwareScheduling:
 
     def test_pick_prefers_matching_region(self):
@@ -281,7 +266,6 @@ class TestRegionAwareScheduling:
         m = _make_master(scheduler=scheduler)
         try:
             _join(m.port, "only-eu", region="eu-west", p=9997)
-            # No us-east nodes exist — should fall back to the eu node
             result = scheduler.pick(m.nodes(), preferred_region="us-east")
             assert result is not None
             assert result["node_id"] == "only-eu"
@@ -305,8 +289,8 @@ class TestRegionAwareScheduling:
             _join(m.port, "fallback-node", p=9999)
             _post(m.port, "/regions/announce",
                    {"node_id": "fallback-node", "region": "eu-west"})
-            nodes = mr.preferred_nodes()   # no region — uses preferred default
-            assert len(nodes) >= 1   # falls back since no us-east nodes exist
+            nodes = mr.preferred_nodes()
+            assert len(nodes) >= 1
         finally:
             m.stop()
 

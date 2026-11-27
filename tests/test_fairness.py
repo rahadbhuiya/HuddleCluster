@@ -1,14 +1,3 @@
-"""
-test_fairness.py — Fairness score & time-accounting tests
-==========================================================
-Validates that:
-  - fairness_score() returns 0.0 for a perfectly balanced cluster
-  - fairness_score() is non-zero when one server dominates
-  - total_inner_time / total_outer_time are tracked correctly
-  - health_report() structure is well-formed
-  - rotation log is bounded (memory-leak guard)
-"""
-
 import time
 import unittest
 
@@ -18,10 +7,6 @@ from huddle_cluster import (
     Server,
     ServerMetrics,
 )
-
-
-
-# Helpers
 
 
 def _server(sid: str, cpu: float = 0.1) -> Server:
@@ -43,18 +28,14 @@ def _cluster(**kw) -> HuddleCluster:
     return HuddleCluster(**defaults)
 
 
-
-# Tests
-
-
 class TestFairnessScore(unittest.TestCase):
 
     def test_perfect_fairness_zero(self):
-        """All servers with equal inner time → fairness_score ≈ 0."""
+        """All servers with equal inner time -> fairness_score ≈ 0."""
         c = _cluster()
         servers = [_server(f"s{i}") for i in range(4)]
         for s in servers:
-            s.total_inner_time = 100.0   # artificially equalise
+            s.total_inner_time = 100.0
             c.add_server(s, force_inner=True)
 
         score = c.fairness_score()
@@ -62,7 +43,7 @@ class TestFairnessScore(unittest.TestCase):
                                msg="Equal inner times → fairness_score = 0")
 
     def test_unfair_cluster_nonzero(self):
-        """One server with very high inner time → score > 0."""
+        """One server with very high inner time -> score > 0."""
         c = _cluster()
         servers = [_server(f"s{i}") for i in range(4)]
         for i, s in enumerate(servers):
@@ -74,7 +55,7 @@ class TestFairnessScore(unittest.TestCase):
                            msg="Skewed inner times → fairness_score > 0")
 
     def test_single_server_fairness(self):
-        """Single server cluster → fairness_score = 0 (no comparison)."""
+        """Single server cluster -> fairness_score = 0 (no comparison)."""
         c = _cluster()
         s = _server("solo")
         c.add_server(s, force_inner=True)
@@ -117,10 +98,9 @@ class TestTimeAccounting(unittest.TestCase):
         """total_outer_time increases after server re-enters inner."""
         c = _cluster()
         s = _server("o1", cpu=0.05)
-        c.add_server(s, force_inner=False)   # starts in outer
+        c.add_server(s, force_inner=False)
 
         time.sleep(0.05)
-        # Simulate dwell elapsed then pull manually
         s.last_rotated = time.monotonic() - 999
         c._maybe_pull_from_outer("test")
 
@@ -154,7 +134,7 @@ class TestHealthReport(unittest.TestCase):
 
     def test_status_degraded_when_too_few(self):
         c = _cluster(min_inner_size=3)
-        c.add_server(_server("only1"), force_inner=True)   # only 1, need 3
+        c.add_server(_server("only1"), force_inner=True)
 
         report = c.health_report()
         self.assertEqual(report["status"], "degraded")
@@ -184,7 +164,6 @@ class TestRotationLogBound(unittest.TestCase):
         s = _server("bnd1", cpu=0.05)
         c.add_server(s, force_inner=True)
 
-        # Inject fake events to overflow
         from huddle_cluster import RotationEvent
         for i in range(HuddleCluster.MAX_ROTATION_LOG + 500):
             c._rotation_log.append(

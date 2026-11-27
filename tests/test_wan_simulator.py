@@ -1,19 +1,3 @@
-"""
-Unit tests for WanLatencySimulator and Multi-Region Network Jitter (v4.26.0)
-============================================================================
-Covers:
-  1. LatencyProfile parameter validations.
-  2. Built-in industry presets sanity.
-  3. WanLatencySimulator topology & link configurations (symmetric/asymmetric).
-  4. calculate_delay_ms calculation with jitter distributions & bandwidth.
-  5. evaluate_loss & evaluate_corruption statistical bounds.
-  6. simulate_transmission telemetry report generation.
-  7. transmit() callable execution, delay, and exception handling.
-  8. attach_to_ha() ClusterHA monkey-patch and restore.
-  9. get_metrics() and reset_metrics() tracking.
-"""
-
-
 import math
 import time
 import unittest
@@ -115,7 +99,6 @@ class TestSimulatorTopology(unittest.TestCase):
         self.assertEqual(self.sim.get_link("eu-central", "us-west").mean_latency_ms, 120.0)
 
 
-
 class TestDelayAndJitterCalculations(unittest.TestCase):
     """Test statistical delay calculation."""
 
@@ -133,11 +116,9 @@ class TestDelayAndJitterCalculations(unittest.TestCase):
 
 
     def test_bandwidth_serialization_delay(self):
-        # 10 Mbps = 1.25 MB/s
         prof = LatencyProfile(mean_latency_ms=50.0, jitter_ms=0.0, bandwidth_mbps=10.0, distribution="uniform")
         self.sim.set_link("r1", "r2", prof)
 
-        # 1.25 MB (1,250,000 bytes) should add ~1000ms
         delay_small = self.sim.calculate_delay_ms("r1", "r2", payload_bytes=0)
         delay_large = self.sim.calculate_delay_ms("r1", "r2", payload_bytes=1_250_000)
 
@@ -149,7 +130,6 @@ class TestDelayAndJitterCalculations(unittest.TestCase):
         self.sim.set_link("r1", "r2", prof)
         d = self.sim.calculate_delay_ms("r1", "r2")
         self.assertGreaterEqual(d, 0.1)
-
 
 
 class TestPacketLossAndCorruption(unittest.TestCase):
@@ -178,7 +158,6 @@ class TestPacketLossAndCorruption(unittest.TestCase):
 
         drops = sum(1 for _ in range(1000) if sim.evaluate_loss("r1", "r2"))
         rate = drops / 1000.0
-        # Expect ~30% with tolerance
         self.assertGreater(rate, 0.25)
         self.assertLess(rate, 0.35)
 
@@ -188,7 +167,6 @@ class TestPacketLossAndCorruption(unittest.TestCase):
         prof = LatencyProfile(mean_latency_ms=10.0, corruption_rate=1.0)
         sim.set_link("r1", "r2", prof)
         self.assertTrue(sim.evaluate_corruption("r1", "r2"))
-
 
 
 class TestTransmissionExecution(unittest.TestCase):
@@ -206,7 +184,7 @@ class TestTransmissionExecution(unittest.TestCase):
             "a", "b",
             fn=lambda: "payload_ok",
             apply_delay=True,
-            delay_multiplier=0.001,  # sub-millisecond sleep
+            delay_multiplier=0.001,
         )
         self.assertEqual(result, "payload_ok")
 
@@ -235,8 +213,6 @@ class TestTransmissionExecution(unittest.TestCase):
             )
 
 
-
-
 class TestRaftHaAttachment(unittest.TestCase):
     """Test monkey patching ClusterHA with attach_to_ha()."""
 
@@ -259,18 +235,14 @@ class TestRaftHaAttachment(unittest.TestCase):
 
         restore = self.sim.attach_to_ha(ha, region_map, delay_multiplier=0.001)
 
-        # Test call goes through hooked method
         res = ha._rpc_post("http://master-2:7071/v1/ha/vote", {"term": 1})
         self.assertIn("received_from", res)
 
-        # Metrics should have recorded the call
         metrics = self.sim.get_metrics()
         self.assertEqual(metrics["total_transmissions"], 1)
 
-        # Restore original method
         restore()
         self.assertEqual(ha._rpc_post, original_method)
-
 
 
 class TestTelemetryAndMetrics(unittest.TestCase):
@@ -303,8 +275,6 @@ class TestTelemetryAndMetrics(unittest.TestCase):
         self.assertEqual(metrics["total_transmissions"], 0)
         self.assertEqual(metrics["total_bytes"], 0)
         self.assertEqual(len(metrics["links"]), 0)
-
-
 
 
 if __name__ == "__main__":

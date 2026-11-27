@@ -14,10 +14,6 @@ from huddle_cluster_pkg.cluster_scheduler   import ClusterScheduler
 from huddle_cluster_pkg.cluster_rate_limiter import ClusterRateLimiter, TokenBucket
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -62,27 +58,22 @@ def _make_master(limiter=None, scheduler=None, timeout=60):
     return m
 
 
-
-# Unit tests: TokenBucket
-
-
 class TestTokenBucket:
     def test_starts_full(self):
         b = TokenBucket(capacity=10, refill_rate=1)
-        assert b.consume(1)   # should succeed immediately
+        assert b.consume(1)
 
     def test_consume_reduces_tokens(self):
         b = TokenBucket(capacity=3, refill_rate=0.01)
         b.consume(1); b.consume(1); b.consume(1)
-        assert not b.consume(1)   # bucket now empty
+        assert not b.consume(1)
 
     def test_refill_over_time(self):
         b = TokenBucket(capacity=10, refill_rate=100)
-        # Drain completely
         for _ in range(10):
             b.consume(1)
         assert not b.consume(1)
-        time.sleep(0.15)    # 100 tokens/s → ~15 tokens added
+        time.sleep(0.15)
         assert b.consume(1)
 
     def test_fill_resets_to_capacity(self):
@@ -95,7 +86,7 @@ class TestTokenBucket:
 
     def test_tokens_capped_at_capacity(self):
         b = TokenBucket(capacity=5, refill_rate=100)
-        time.sleep(0.2)   # would add 20 tokens at rate 100, but capped at 5
+        time.sleep(0.2)
         count = sum(1 for _ in range(10) if b.consume(1))
         assert count == 5
 
@@ -112,10 +103,6 @@ class TestTokenBucket:
         b = TokenBucket(capacity=10, refill_rate=1)
         b.consume(1); b.consume(1)
         assert b.to_dict("n")["consumed_total"] == 2
-
-
-
-# Unit tests: ClusterRateLimiter
 
 
 class TestRateLimiterInit:
@@ -166,15 +153,15 @@ class TestRateLimiterConsume:
             capacity=1, refill_rate=0.01,
             on_rate_limited=lambda nid: events.append(nid),
         )
-        l.consume("n1")      # drains bucket
-        l.consume("n1")      # fires callback
+        l.consume("n1")
+        l.consume("n1")
         assert "n1" in events
 
     def test_buckets_are_per_node_independent(self):
         l = ClusterRateLimiter(capacity=1, refill_rate=0.01)
-        l.consume("n1")   # drain n1
+        l.consume("n1")
         assert l.is_rate_limited("n1") is True
-        assert l.is_rate_limited("n2") is False   # n2 still full
+        assert l.is_rate_limited("n2") is False
 
     def test_reset_refills_to_capacity(self):
         l = ClusterRateLimiter(capacity=2, refill_rate=0.01)
@@ -197,10 +184,6 @@ class TestRateLimiterConsume:
         assert len(s["buckets"]) == 1
 
 
-
-# Integration tests: scheduler exclusion
-
-
 class TestSchedulerExclusion:
     def test_rate_limited_node_excluded_from_pick(self):
         limiter   = ClusterRateLimiter(capacity=20, refill_rate=0.01)
@@ -209,7 +192,6 @@ class TestSchedulerExclusion:
         try:
             _join(m.port, "fast", p=9875)
             _join(m.port, "slow", p=9876)
-            # Drain "slow"s bucket completely
             for _ in range(25):
                 limiter.consume("slow")
             assert limiter.is_rate_limited("slow") is True
@@ -238,7 +220,6 @@ class TestSchedulerExclusion:
             _join(m.port, "token-node", p=9878)
             for _ in range(3):
                 scheduler.pick(m.nodes())
-            # Bucket should now be empty
             assert limiter.is_rate_limited("token-node") is True
         finally:
             m.stop()
@@ -251,10 +232,6 @@ class TestSchedulerExclusion:
     def test_scheduler_stats_shows_rate_limiter_disabled(self):
         scheduler = ClusterScheduler()
         assert scheduler.scheduler_stats()["rate_limiter"] == "disabled"
-
-
-
-# Integration tests: HTTP endpoints
 
 
 class TestRateLimiterHttp:
@@ -343,7 +320,7 @@ class TestRateLimiterHttp:
         try:
             _join(m.port, "rl-a", p=9880)
             _join(m.port, "rl-b", p=9881)
-            l.consume("rl-a"); l.consume("rl-a")   # drain a
+            l.consume("rl-a"); l.consume("rl-a")
             data = _get(m.port, "/ratelimits")
             assert data["rate_limited_nodes"] == 1
         finally:

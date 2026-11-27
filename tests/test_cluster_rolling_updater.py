@@ -18,10 +18,6 @@ from huddle_cluster_pkg.cluster_rolling_updater import (
 )
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -77,10 +73,6 @@ def _slow_update(node):
     time.sleep(0.05)
 
 
-
-# Unit tests: constructor validation
-
-
 class TestRollingUpdaterInit:
     def test_valid_construction(self):
         u = ClusterRollingUpdater(update_fn=_noop_update)
@@ -108,10 +100,6 @@ class TestRollingUpdaterInit:
         assert u.status()["phase"] == PHASE_IDLE
 
 
-
-# Unit tests: control methods (without master)
-
-
 class TestRollingUpdaterControl:
     def test_pause_when_not_running_returns_false(self):
         u = ClusterRollingUpdater(update_fn=_noop_update)
@@ -124,10 +112,6 @@ class TestRollingUpdaterControl:
     def test_abort_when_idle_returns_false(self):
         u = ClusterRollingUpdater(update_fn=_noop_update)
         assert u.abort() is False
-
-
-
-# Integration tests via MasterNode
 
 
 class TestRollingUpdaterIntegration:
@@ -144,15 +128,11 @@ class TestRollingUpdaterIntegration:
     def test_start_503_when_disabled(self):
         m = _make_master()
         try:
-            # On Windows, posting to a 503 endpoint may raise
-            # ConnectionAbortedError (WinError 10053) instead of HTTPError
-            # when the server closes the connection before reading the body.
-            # Either outcome proves the call failed — that is the assertion.
             try:
                 r = _post(m.port, "/rollout/start")
                 assert r.get("ok") is False
             except OSError:
-                pass   # Windows: connection aborted = call also failed
+                pass
         finally:
             m.stop()
 
@@ -186,7 +166,7 @@ class TestRollingUpdaterIntegration:
             m.stop()
 
     def test_rollout_single_node_succeeds(self):
-        """update_fn is a noop; the node never leaves — it stays alive — so
+        """update_fn is a noop; the node never leaves - it stays alive - so
         drain_timeout is satisfied immediately when we check for heartbeat."""
         updated = []
 
@@ -333,7 +313,7 @@ class TestRollingUpdaterIntegration:
             _post(m.port, "/rollout/start")
             time.sleep(0.1)
             _post(m.port, "/rollout/pause")
-            gate.set()   # let first batch finish
+            gate.set()
 
             time.sleep(0.3)
             status = _get(m.port, "/rollout/status")
@@ -350,8 +330,7 @@ class TestRollingUpdaterIntegration:
     def test_rollout_drain_timeout_marks_node_failed(self):
         """update_fn kills the node and it never sends a heartbeat again."""
         def kill_update(node):
-            # Simulate node being taken down and not coming back
-            pass   # node stays "alive" in registry but we mark it dead manually
+            pass
 
         u = ClusterRollingUpdater(
             update_fn=kill_update,
@@ -361,11 +340,10 @@ class TestRollingUpdaterIntegration:
         m = _make_master(updater=u, hb_timeout=0.2)
         try:
             _join(m.port, "dead-node")
-            time.sleep(0.4)   # let node time out to dead status
+            time.sleep(0.4)
             _post(m.port, "/rollout/start")
             time.sleep(0.8)
             status = _get(m.port, "/rollout/status")
-            # dead node is not eligible — done with nothing or failed
             assert status["phase"] in (PHASE_DONE, PHASE_FAILED)
         finally:
             m.stop()

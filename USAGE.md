@@ -1,4 +1,4 @@
-# HuddleCluster — Usage Guide
+# HuddleCluster - Usage Guide
 
 ## Installation
 
@@ -327,7 +327,7 @@ cluster.stop()
 
 ## Weighted Server Capacity
 
-Servers with higher weight tolerate more load before eviction — useful when
+Servers with higher weight tolerate more load before eviction - useful when
 instances have different hardware specs.
 
 ```python
@@ -335,8 +335,8 @@ from huddle_cluster import create_cluster
 
 cluster = create_cluster([
     ("web-1", "10.0.0.1", 8080),         # weight=1.0 (default)
-    ("web-2", "10.0.0.2", 8080, 2.0),    # weight=2.0 — needs 2× heat to evict
-    ("web-3", "10.0.0.3", 8080, 0.5),    # weight=0.5 — evicts at half the threshold
+    ("web-2", "10.0.0.2", 8080, 2.0),    # weight=2.0 - needs 2× heat to evict
+    ("web-3", "10.0.0.3", 8080, 0.5),    # weight=0.5 - evicts at half the threshold
 ])
 ```
 
@@ -361,7 +361,7 @@ cluster.start()
 
 ## Absolute Latency Floor
 
-Guards against majority degradation — when the cluster median itself rises
+Guards against majority degradation - when the cluster median itself rises
 above an acceptable level, relative anomaly scoring alone isn't enough.
 
 ```python
@@ -408,7 +408,7 @@ cluster.start()
 from huddle_cluster import HuddleCluster, EvictionReason
 
 def on_evicted(server, reason: EvictionReason):
-    print(f"{server.id} evicted — reason: {reason.value}")
+    print(f"{server.id} evicted - reason: {reason.value}")
     # reason values: overheated | unhealthy | absolute_latency | manual
 
 cluster = HuddleCluster(on_eviction=on_evicted)
@@ -430,7 +430,7 @@ cluster = HuddleCluster(circuit_breaker_threshold=0.5)
 
 ## Gossip Protocol
 
-Share temperature state across hosts over UDP multicast — no Redis or central
+Share temperature state across hosts over UDP multicast - no Redis or central
 broker required. Each `GossipAgent` broadcasts its cluster's current temperatures
 and merges what it receives from peers.
 
@@ -467,7 +467,7 @@ to finish before removing it from the ring.
 cluster = HuddleCluster(ws_drain_timeout_sec=10.0)
 cluster.start()
 
-# Track a WebSocket connection — the server won't be evicted until
+# Track a WebSocket connection - the server won't be evicted until
 # the context manager exits (or the drain timeout is reached).
 with cluster.ws_connection(server) as server:
     await websocket.send(data)
@@ -496,8 +496,8 @@ The thermal scheduling layer adds less than 1 μs per request:
 
 | Operation | Time |
 |---|---|
-| `get_server()` — round-robin baseline | 0.277 μs |
-| `get_server()` — HuddleCluster | 0.295 μs |
+| `get_server()` - round-robin baseline | 0.277 μs |
+| `get_server()` - HuddleCluster | 0.295 μs |
 | `get_server()` + `record_latency()` | 10.7 μs |
 | Peak memory (20 servers) | 28.3 KB |
 | Slow-server detection speed | ~36 requests avg |
@@ -506,10 +506,10 @@ The thermal scheduling layer adds less than 1 μs per request:
 
 ## Known Limitations
 
-- **Uniform burst load** — when all servers are equally stressed, relative anomaly scores are near zero and no eviction fires. Use `absolute_latency_floor_ms` as a secondary guard.
-- **Majority degradation** — if more than half the inner-ring servers degrade simultaneously, the cluster median itself rises. Use `absolute_latency_floor_ms` in this case.
-- **Single-process by default** — temperature state is not shared across hosts without the Redis backend (`RedisBackend`) or the Gossip protocol (`GossipAgent`).
-- **Loopback benchmarks** — all HTTP benchmarks use localhost. Wide-area production validation is future work.
+- **Uniform burst load** - when all servers are equally stressed, relative anomaly scores are near zero and no eviction fires. Use `absolute_latency_floor_ms` as a secondary guard.
+- **Majority degradation** - if more than half the inner-ring servers degrade simultaneously, the cluster median itself rises. Use `absolute_latency_floor_ms` in this case.
+- **Single-process by default** - temperature state is not shared across hosts without the Redis backend (`RedisBackend`) or the Gossip protocol (`GossipAgent`).
+- **Loopback benchmarks** - all HTTP benchmarks use localhost. Wide-area production validation is future work.
 
 ---
 

@@ -1,16 +1,4 @@
-"""
-HuddleCluster — Production Restack Benchmark Harness (v5.0.0)
-=============================================================
-End-to-end performance and resilience validation suite.
-Demonstrates:
-  1. Bio-inspired thermal huddling under non-uniform thermal stress.
-  2. Latency-aware adaptive geo-routing.
-  3. High-throughput plugin lifecycle dispatch.
-  4. Statistical latency percentiles (P50, P90, P99, P99.9).
-
-Run via:
-  python benchmarks/restack_benchmark.py --requests 50000 --concurrency 8
-"""
+"""HuddleCluster - Production Restack Benchmark Harness"""
 
 from __future__ import annotations
 
@@ -50,7 +38,6 @@ def run_benchmark(total_requests: int = 50000, concurrency: int = 4) -> Dict[str
     print(f"Concurrency    : {concurrency} threads")
     print("-" * 70)
 
-    # Initialize subsystems
     geo_router = GeoRouter(local_region="us-east-1", policy=GeoPolicy.BALANCED_GLOBAL)
     geo_router.register_endpoint("us-east-1a", "us-east-1", "10.0.1.1", 8080, initial_rtt_ms=12.0)
     geo_router.register_endpoint("us-east-1b", "us-east-1", "10.0.1.2", 8080, initial_rtt_ms=14.0)
@@ -77,26 +64,22 @@ def run_benchmark(total_requests: int = 50000, concurrency: int = 4) -> Dict[str
         for i in range(chunk_size):
             t0 = time.perf_counter()
 
-            # Dynamic thermal update simulation every 1000 requests
             if i % 1000 == 0:
                 heat = 0.2 + 0.6 * math.sin(i / 1000.0)
                 geo_router.update_thermal_score("us-east-1a", heat)
 
-            # Route request
             client_loc = GeoCoordinates(37.77, -122.42) if (i % 2 == 0) else None
             ep = geo_router.select_best_endpoint(client_coords=client_loc)
             assert ep is not None
 
-            # Simulate simulated network delay & jitter
             rtt_sample = ep.smoothed_rtt_ms + random_gen.uniform(-1.0, 1.0)
             geo_router.record_rtt(ep.endpoint_id, rtt_sample)
 
-            # Plugin lifecycle hook dispatch
             if i % 10 == 0:
                 plugin_reg.dispatch_node_heartbeat(ep.endpoint_id, {"rtt": rtt_sample})
 
             t1 = time.perf_counter()
-            local_lats.append((t1 - t0) * 1e6)  # microseconds
+            local_lats.append((t1 - t0) * 1e6)
 
         return local_lats
 

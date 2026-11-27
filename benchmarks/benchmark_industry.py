@@ -1,19 +1,4 @@
-"""
-benchmark_industry.py -- Industry Baseline Benchmark
-======================================================
-Compares HuddleCluster against NGINX (Round Robin) and
-NGINX (Least Connections) -- two production-grade baselines.
-
-Prerequisites:
-  docker compose up -d   (from benchmarks/ directory)
-
-Then:
-  python benchmark_industry.py
-
-Output:
-  industry_benchmark_results.png
-  industry_benchmark_results.json
-"""
+"""benchmark_industry.py -- Industry Baseline Benchmark"""
 
 import json
 import statistics
@@ -29,17 +14,13 @@ import matplotlib.patches as mpatches
 sys.path.insert(0, "..")
 from huddle_cluster import create_cluster
 
-#  Endpoints 
-NGINX_RR_URL  = "http://127.0.0.1:9001"   # NGINX round-robin
-NGINX_LC_URL  = "http://127.0.0.1:9002"   # NGINX least-connections
-# HuddleCluster connects directly to upstream servers for latency feedback
-# Note: upstreams are on 8001-8006 (Docker port-mapped)
+NGINX_RR_URL  = "http://127.0.0.1:9001"
+NGINX_LC_URL  = "http://127.0.0.1:9002"
 HC_SERVERS = [
     {"id": f"s{i}", "port": 8001 + i}
     for i in range(6)
 ]
 
-# Admin endpoints for slow/kill injection
 ADMIN_SERVERS = [
     {"id": f"s{i}", "port": 8001 + i}
     for i in range(6)
@@ -48,10 +29,6 @@ ADMIN_SERVERS = [
 N_REQUESTS  = 400
 CONCURRENCY = 20
 
-
-
-
-#  Helpers 
 
 def wait_ready(url, name, retries=30):
     for _ in range(retries):
@@ -86,8 +63,6 @@ def inject_slow(server_id):
         httpx.post(f"http://127.0.0.1:{port}/admin/slow", timeout=2.0)
         print(f"  {server_id} is now SLOW (5x latency)")
     except Exception:
-        # Upstream not directly accessible -- skip injection
-        # (containers communicate on internal Docker network)
         print(f"  Note: {server_id} admin not reachable on host -- running without slow injection")
 
 
@@ -99,8 +74,6 @@ def inject_kill(server_id):
     except Exception:
         print(f"  Note: {server_id} admin not reachable on host -- running without failure injection")
 
-
-#  HTTP request runners 
 
 def run_nginx(base_url, n=N_REQUESTS, concurrency=CONCURRENCY, inject_fn=None):
     latencies = []
@@ -183,8 +156,6 @@ def _stats(latencies):
     }
 
 
-#  Scenarios 
-
 def scenario_normal():
     print("\nScenario 1: Normal Load")
     reset_servers()
@@ -218,8 +189,6 @@ def scenario_failure():
     hc = run_huddle(inject_fn=lambda: inject_kill("s1"))
     return rr, lc, hc
 
-
-#  Output 
 
 def print_summary(results, names):
     print("\n" + "=" * 74)
@@ -284,8 +253,6 @@ def plot_results(results, names):
     plt.show()
 
 
-#  Main 
-
 if __name__ == "__main__":
     print("=" * 60)
     print("  HuddleCluster Industry Baseline Benchmark")
@@ -293,7 +260,6 @@ if __name__ == "__main__":
     print("  Requires: docker compose up -d")
     print("=" * 60)
 
-    # Verify containers are running
     print("\nChecking containers...")
     ok1 = wait_ready(NGINX_RR_URL, "NGINX RR  (port 9001)")
     ok2 = wait_ready(NGINX_LC_URL, "NGINX LC  (port 9002)")

@@ -1,9 +1,3 @@
-"""
-Tests for the CLI's --api-key parsing supporting fine-grained
-permission scopes (v4.15.0), alongside the legacy admin/viewer role
-strings — huddle_cluster_pkg.cli's cmd_master_start().
-"""
-
 import json
 import subprocess
 import sys

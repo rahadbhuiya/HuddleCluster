@@ -1,39 +1,5 @@
 """
-HuddleCluster — Cluster Circuit Breaker
-=========================================
-Tracks per-node error rates forwarded via heartbeat metrics and
-automatically trips the breaker for nodes that exceed the error
-threshold.  Tripped nodes are excluded from the scheduler's eligible
-pool so traffic is rerouted before clients experience failures.
-
-The breaker follows the standard three-state model:
-
-``closed``    — node is healthy; requests flow normally.
-``open``      — breaker tripped; node excluded from scheduling.
-``half-open`` — probe window after reset_timeout_sec; one "test" pick
-               is allowed to verify recovery.
-
-Error rate is read from the ``error_rate`` key that AgentNode forwards
-when it is paired with a HuddleCluster instance (v1.x thermal metrics).
-Nodes that do not forward ``error_rate`` are always considered healthy
-by the breaker (it only acts on evidence).
-
-REST endpoints (mounted when ``circuit_breaker=ClusterCircuitBreaker(...)``):
-
-    GET  /v1/breakers                  → all breaker states
-    GET  /v1/breakers/<node_id>        → single breaker state
-    POST /v1/breakers/<node_id>/reset  → manually reset a tripped breaker
-
-Integration with ClusterScheduler:
-
-    # Pass a ClusterCircuitBreaker to ClusterScheduler; it will be
-    # consulted during pick() and tripped nodes are excluded.
-    breaker  = ClusterCircuitBreaker(trip_threshold=0.5)
-    scheduler = ClusterScheduler(circuit_breaker=breaker)
-
-Author : Rahad Bhuiya
-Version: 4.0.0
-License: MIT
+Per-node circuit breaker tracking heartbeat error rates (closed / open / half-open).
 """
 
 from __future__ import annotations
@@ -45,7 +11,6 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# Breaker states
 CLOSED    = "closed"
 OPEN      = "open"
 HALF_OPEN = "half_open"
@@ -72,38 +37,7 @@ class BreakerState:
 
 
 class ClusterCircuitBreaker:
-    """
-    Cluster-level circuit breaker.
-
-    Attach to a MasterNode::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_circuit_breaker import ClusterCircuitBreaker
-        from huddle_cluster_pkg.cluster_scheduler       import ClusterScheduler
-
-        breaker  = ClusterCircuitBreaker(
-            trip_threshold=0.5,        # error_rate > 50% → trip
-            reset_timeout_sec=30.0,    # try again after 30 s
-            on_trip=lambda nid, er: alert_ops(nid, er),
-            on_reset=lambda nid: print(f"{nid} recovered"),
-        )
-        scheduler = ClusterScheduler(circuit_breaker=breaker)
-        master = MasterNode(
-            port=7070,
-            scheduler=scheduler,
-            circuit_breaker=breaker,
-        )
-        master.start()
-
-    The breaker consults node heartbeat metrics; nodes that do not forward
-    ``error_rate`` are treated as healthy (breaker only acts on evidence).
-
-    REST::
-
-        GET  /v1/breakers                  → all breaker states
-        GET  /v1/breakers/<node_id>        → single node
-        POST /v1/breakers/<node_id>/reset  → manual reset
-    """
+    """Cluster-level circuit breaker."""
 
     def __init__(
         self,
@@ -113,18 +47,7 @@ class ClusterCircuitBreaker:
         on_trip: Optional[Callable[[str, float], None]] = None,
         on_reset: Optional[Callable[[str], None]] = None,
     ) -> None:
-        """
-        Args:
-            trip_threshold:    Error rate (0–1) above which the breaker
-                               trips.  Default 0.5 = 50 % error rate.
-            reset_timeout_sec: Seconds after tripping before the breaker
-                               enters half-open and allows a probe.
-            check_interval_sec: How often to evaluate node metrics.
-            on_trip:           Callback(node_id, error_rate) when breaker
-                               trips.
-            on_reset:          Callback(node_id) when breaker resets to
-                               closed.
-        """
+        """Args:"""
         if not (0.0 < trip_threshold <= 1.0):
             raise ValueError("trip_threshold must be in (0, 1]")
 
@@ -142,7 +65,6 @@ class ClusterCircuitBreaker:
         self._thread:  Optional[threading.Thread] = None
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any) -> None:
@@ -164,7 +86,6 @@ class ClusterCircuitBreaker:
         self._running = False
 
     
-    # Public API
     
 
     def is_open(self, node_id: str) -> bool:
@@ -188,7 +109,7 @@ class ClusterCircuitBreaker:
             if state is None:
                 return False
             if state.state == CLOSED:
-                return True   # already closed, nothing to do
+                return True
             state.state     = CLOSED
             state.tripped_at = None
         logger.info("CircuitBreaker: '%s' manually reset to CLOSED", node_id)
@@ -228,7 +149,6 @@ class ClusterCircuitBreaker:
         }
 
     
-    # Internal evaluation loop
     
 
     def _loop(self) -> None:
@@ -255,9 +175,6 @@ class ClusterCircuitBreaker:
             with self._lock:
                 state = self._states.setdefault(node_id, BreakerState(node_id))
 
-                # Reset half-open → open if not yet recovered
-                # (half-open is set externally via probe; the loop just
-                #  keeps track of the timeout transition)
                 if state.state == OPEN and state.tripped_at is not None:
                     elapsed = now - state.tripped_at
                     if elapsed >= self.reset_timeout_sec:
@@ -267,7 +184,6 @@ class ClusterCircuitBreaker:
                             node_id,
                         )
 
-                # If no error_rate metric — nothing to act on
                 if error_rate is None:
                     continue
 
@@ -278,7 +194,6 @@ class ClusterCircuitBreaker:
 
                 state.last_error_rate = er
 
-                # Trip the breaker
                 if er > self.trip_threshold and state.state == CLOSED:
                     state.state     = OPEN
                     state.tripped_at = now
@@ -293,7 +208,6 @@ class ClusterCircuitBreaker:
                         except Exception:
                             logger.exception("on_trip callback raised")
 
-                # Auto-reset when error_rate recovers
                 elif er <= self.trip_threshold and state.state in (OPEN, HALF_OPEN):
                     state.state     = CLOSED
                     state.tripped_at = None

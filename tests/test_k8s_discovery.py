@@ -1,9 +1,3 @@
-"""
-Tests for K8sDiscovery (v1.4.0).
-
-All tests mock the kubernetes client so no real K8s cluster is needed.
-"""
-
 import threading
 import time
 import unittest
@@ -61,7 +55,6 @@ class TestK8sDiscoveryInit(unittest.TestCase):
     def test_raises_without_kubernetes_package(self):
         import sys
         with patch.dict(sys.modules, {"kubernetes": None}):
-            # Force reimport
             import importlib
             import huddle_cluster_pkg.discovery_k8s as mod
             importlib.reload(mod)
@@ -71,7 +64,7 @@ class TestK8sDiscoveryInit(unittest.TestCase):
                     label_selector="app=test",
                     port=8080,
                 )
-            importlib.reload(mod)  # restore
+            importlib.reload(mod)
 
     def test_init_sets_attributes(self):
         d = K8sDiscovery(
@@ -160,11 +153,9 @@ class TestSync(unittest.TestCase):
         def remove_one(api):
             d._sync()
 
-        # Add two servers
         self._with_k8s(["10.0.0.1", "10.0.0.2"], add_two)
         self.assertEqual(len(self.cluster.all_servers()), 2)
 
-        # One disappears from K8s
         self._with_k8s(["10.0.0.1"], remove_one)
         all_ids = {s.id for s in self.cluster.all_servers()}
         self.assertEqual(len(all_ids), 1)
@@ -178,7 +169,7 @@ class TestSync(unittest.TestCase):
             d._load_k8s_config()
             d._sync()
             count_before = len(self.cluster.all_servers())
-            d._sync()   # second sync with same IPs
+            d._sync()
             count_after  = len(self.cluster.all_servers())
             self.assertEqual(count_before, count_after)
 
@@ -267,7 +258,7 @@ class TestStopSafety(unittest.TestCase):
 
     def test_stop_when_not_started(self):
         d = K8sDiscovery("default", "app=x", 8080)
-        d.stop()  # must not raise
+        d.stop()
 
     def test_stop_twice(self):
         cluster = create_cluster([], min_inner_size=1)
@@ -280,7 +271,7 @@ class TestStopSafety(unittest.TestCase):
         try:
             d.start(cluster)
             d.stop()
-            d.stop()  # second stop must not raise
+            d.stop()
         finally:
             cluster.stop()
             for p in patches:

@@ -1,10 +1,4 @@
-"""
-Generate a throwaway self-signed TLS cert/key for local testing —
-no openssl CLI required. Produces server.crt and server.key in the
-current directory.
-
-Usage: python gen_cert.py
-"""
+"""Generate a throwaway self-signed TLS cert/key for local testing -"""
 
 import datetime
 import ipaddress

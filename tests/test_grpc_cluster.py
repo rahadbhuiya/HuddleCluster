@@ -1,9 +1,3 @@
-"""
-Tests for GrpcCluster (v1.4.0).
-
-gRPC channels are mocked -- no real gRPC server needed.
-"""
-
 import threading
 import time
 import unittest
@@ -116,7 +110,6 @@ class TestChannelCreation(unittest.TestCase):
                 server = gc.inner_servers()[0]
                 gc.channel_for(server)
                 gc.channel_for(server)
-                # No new channels should have been created
                 self.assertEqual(
                     grpc_mock.insecure_channel.call_count, call_count_before
                 )
@@ -256,7 +249,6 @@ class TestProxyAttributes(unittest.TestCase):
             gc = create_grpc_cluster([("s1", "127.0.0.1", 50051)])
             gc.start()
             try:
-                # affinity_map_size is on the underlying cluster
                 result = gc.affinity_map_size()
                 self.assertEqual(result, 0)
             finally:

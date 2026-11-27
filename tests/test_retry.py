@@ -1,24 +1,3 @@
-"""
-Tests for request_with_retry() (v1.4.0).
-
-Covers:
-  - Success on first attempt -- no retry used
-  - Retry on second server after first fails
-  - RetryExhaustedError raised when all attempts fail
-  - max_retries=0 means exactly one attempt
-  - Non-retryable exception propagates immediately without using a retry slot
-  - retry_on filter: only specified exception types trigger retry
-  - affinity_key used on first attempt, abandoned on retry
-  - Failed server's error_rate is penalised
-  - Failed server marked unhealthy when error_rate > 0.5
-  - Retry stats: total_retries, successful_retries, exhausted_retries
-  - health_report() includes retry_stats
-  - prometheus_metrics() includes retry counters
-  - _get_server_excluding() skips already-tried servers
-  - Thread safety: concurrent request_with_retry calls
-  - RetryExhaustedError attributes: last_error, attempts, tried_server_ids
-"""
-
 import threading
 import time
 import unittest
@@ -88,7 +67,6 @@ class TestRetryOnDifferentServer(unittest.TestCase):
         result = self.cluster.request_with_retry(fn, max_retries=2)
         self.assertEqual(result, "ok")
         self.assertEqual(len(called_ids), 2)
-        # Second attempt must use a different server
         self.assertNotEqual(called_ids[0], called_ids[1])
 
     def test_successful_retry_increments_stat(self):
@@ -138,7 +116,7 @@ class TestRetryExhausted(unittest.TestCase):
             self.fail("Expected RetryExhaustedError")
         except RetryExhaustedError as e:
             self.assertIsInstance(e.last_error, ConnectionError)
-            self.assertEqual(e.attempts, 3)          # 1 + 2 retries
+            self.assertEqual(e.attempts, 3)
             self.assertEqual(len(e.tried_server_ids), 3)
 
     def test_exhausted_stat_incremented(self):
@@ -157,7 +135,6 @@ class TestRetryExhausted(unittest.TestCase):
         with self.assertRaises(RetryExhaustedError):
             self.cluster.request_with_retry(always_fail, max_retries=2)
 
-        # 2 retries after the first attempt
         self.assertEqual(self.cluster._retry_stats["total_retries"], 2)
 
 
@@ -209,7 +186,7 @@ class TestNonRetryableException(unittest.TestCase):
 
         def fn(server):
             call_count[0] += 1
-            raise ValueError("bad input")  # not in retry_on
+            raise ValueError("bad input")
 
         with self.assertRaises(ValueError):
             self.cluster.request_with_retry(
@@ -218,7 +195,6 @@ class TestNonRetryableException(unittest.TestCase):
                 retry_on=(ConnectionError,),
             )
 
-        # Must have called fn exactly once -- no retry
         self.assertEqual(call_count[0], 1)
 
     def test_non_retryable_does_not_increment_retry_stats(self):
@@ -295,7 +271,6 @@ class TestAffinityWithRetry(unittest.TestCase):
         self.cluster.stop()
 
     def test_affinity_on_first_attempt(self):
-        # Pre-bind user-X to s1
         self.cluster._affinity_map["user-X"] = "s1"
 
         first_server = [None]
@@ -314,7 +289,6 @@ class TestAffinityWithRetry(unittest.TestCase):
         self.assertEqual(first_server[0], "s1")
 
     def test_retry_ignores_affinity_key(self):
-        # Bind to s1 -- s1 will always fail
         self.cluster._affinity_map["user-Y"] = "s1"
 
         servers_tried = []
@@ -329,7 +303,6 @@ class TestAffinityWithRetry(unittest.TestCase):
             fn, max_retries=2, affinity_key="user-Y"
         )
         self.assertEqual(result, "ok")
-        # First attempt must be s1 (affinity), second must be s2
         self.assertEqual(servers_tried[0], "s1")
         self.assertNotEqual(servers_tried[1], "s1")
 
@@ -352,7 +325,6 @@ class TestServerPenalty(unittest.TestCase):
         s1 = servers_map["s1"]
         initial_rate = s1.metrics.error_rate
 
-        # Force s1 to be the first server tried and fail
         self.cluster._inner_ring = __import__("collections").deque(
             [s for s in self.cluster._inner_ring if s.id == "s1"]
             + [s for s in self.cluster._inner_ring if s.id != "s1"]
@@ -372,10 +344,8 @@ class TestServerPenalty(unittest.TestCase):
         servers_map = {s.id: s for s in self.cluster.all_servers()}
         target = servers_map["s1"]
 
-        # Pre-set high error rate so one more failure tips it over 0.5
         target.metrics.error_rate = 0.46
 
-        # Ensure s1 is first in ring
         import collections
         self.cluster._inner_ring = collections.deque(
             [s for s in self.cluster._inner_ring if s.id == "s1"]
@@ -415,7 +385,6 @@ class TestGetServerExcluding(unittest.TestCase):
 
     def test_returns_server_when_all_excluded(self):
         all_ids = {s.id for s in self.cluster.inner_servers()}
-        # Even if all excluded, still returns something (fallback)
         server = self.cluster._get_server_excluding(all_ids)
         self.assertIsNotNone(server)
 
@@ -517,7 +486,6 @@ class TestThreadSafety(unittest.TestCase):
 
         self.assertEqual(errors, [], f"Thread errors: {errors}")
 
-        # Stats must be internally consistent
         stats = self.cluster._retry_stats
         self.assertGreaterEqual(
             stats["total_retries"],

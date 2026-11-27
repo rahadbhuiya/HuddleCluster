@@ -1,14 +1,4 @@
-"""
-HuddleCluster — Paper Diagrams
-================================
-Generates 3 publication-quality diagrams:
-  1. architecture_diagram.png  — dual-ring structure
-  2. temperature_lifecycle.png — server state machine
-  3. rotation_flowchart.png    — rotation algorithm flowchart
-
-Run:
-  python generate_diagrams.py
-"""
+"""HuddleCluster - Paper Diagrams"""
 
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
@@ -34,10 +24,6 @@ WHITE  = "#FFFFFF"
 DARK   = "#1C2833"
 
 
-
-# 1. Architecture Diagram
-
-
 def draw_architecture():
     fig, ax = plt.subplots(figsize=(13, 7))
     ax.set_xlim(0, 13)
@@ -51,7 +37,6 @@ def draw_architecture():
         fontsize=14, fontweight="bold", y=0.97, color=DARK
     )
 
-    #  Outer ring background 
     outer_circle = plt.Circle((6.5, 3.5), 2.9, fill=True,
                                facecolor="#EBF5FB", edgecolor=BLUE,
                                linewidth=2, linestyle="--", zorder=1)
@@ -60,7 +45,6 @@ def draw_architecture():
             ha="center", va="center", fontsize=10, color=BLUE,
             fontweight="bold")
 
-    #  Inner ring background 
     inner_circle = plt.Circle((6.5, 3.5), 1.7, fill=True,
                                facecolor="#EAFAF1", edgecolor=GREEN,
                                linewidth=2.5, zorder=2)
@@ -69,7 +53,6 @@ def draw_architecture():
             ha="center", va="center", fontsize=10, color=GREEN,
             fontweight="bold")
 
-    #  Inner ring servers 
     inner_angles = [90, 162, 234, 306, 18]
     inner_ids    = ["S0", "S1", "S2", "S3", "S4"]
     inner_temps  = [0.12, 0.08, 0.31, 0.18, 0.09]
@@ -90,7 +73,6 @@ def draw_architecture():
         ax.text(cx, cy - 0.13, f"T={temp:.2f}", ha="center", va="center",
                 fontsize=7.5, color=GRAY, zorder=5)
 
-    #  Round-robin arrow in inner ring 
     for i in range(len(inner_angles)):
         a1  = np.radians(inner_angles[i])
         a2  = np.radians(inner_angles[(i + 1) % len(inner_angles)])
@@ -106,7 +88,6 @@ def draw_architecture():
     ax.text(6.5, 3.5, "Round\nRobin", ha="center", va="center",
             fontsize=8, color=GREEN, fontweight="bold", zorder=5)
 
-    #  Outer ring servers 
     outer_angles = [45, 315]
     outer_ids    = ["S5", "S5*"]
     outer_temps  = [0.03, 0.0]
@@ -129,7 +110,6 @@ def draw_architecture():
         ax.text(cx, cy - 0.28, lbl, ha="center", va="center",
                 fontsize=6.5, color=GRAY, zorder=5, style="italic")
 
-    #  Eviction arrow (inner → outer) 
     ax.annotate("",
         xy=(6.5 + 2.05 * np.cos(np.radians(45)),
             3.5 + 2.05 * np.sin(np.radians(45))),
@@ -141,7 +121,6 @@ def draw_architecture():
     ax.text(8.35, 5.35, "Eviction\n(overheated)", ha="center",
             fontsize=8, color=RED, fontweight="bold")
 
-    #  Promotion arrow (outer → inner) 
     ax.annotate("",
         xy=(6.5 + 1.55 * np.cos(np.radians(306)),
             3.5 + 1.55 * np.sin(np.radians(306))),
@@ -153,7 +132,6 @@ def draw_architecture():
     ax.text(8.35, 1.55, "Promotion\n(cooled)", ha="center",
             fontsize=8, color=GREEN, fontweight="bold")
 
-    #  Load balancer box (left) 
     lb_box = FancyBboxPatch((0.3, 2.8), 1.8, 1.4,
                              boxstyle="round,pad=0.1",
                              facecolor="#F8F9FA", edgecolor=DARK,
@@ -169,7 +147,6 @@ def draw_architecture():
                 zorder=6)
     ax.text(2.82, 3.65, "route", ha="center", fontsize=8, color=DARK)
 
-    #  Client box 
     cl_box = FancyBboxPatch((0.3, 4.5), 1.8, 1.0,
                              boxstyle="round,pad=0.1",
                              facecolor="#F8F9FA", edgecolor=GRAY,
@@ -181,7 +158,6 @@ def draw_architecture():
                 arrowprops=dict(arrowstyle="-|>", color=GRAY, lw=1.2),
                 zorder=6)
 
-    #  Rotation daemon box 
     rd_box = FancyBboxPatch((0.3, 0.5), 1.8, 1.6,
                              boxstyle="round,pad=0.1",
                              facecolor="#FEF9E7", edgecolor=ORANGE,
@@ -196,7 +172,6 @@ def draw_architecture():
                                 connectionstyle="arc3,rad=-0.2"),
                 zorder=6)
 
-    #  Legend 
     legend_items = [
         mpatches.Patch(facecolor="#ABEBC6", edgecolor=GREEN, label="Cool server (T < 0.20)"),
         mpatches.Patch(facecolor="#F9E79F", edgecolor=ORANGE, label="Warm server (0.20 ≤ T < 0.40)"),
@@ -213,17 +188,12 @@ def draw_architecture():
     plt.close()
 
 
-
-# 2. Temperature Lifecycle / State Machine
-
-
 def draw_temperature_lifecycle():
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
     fig.suptitle("HuddleCluster: Server Temperature Lifecycle",
                  fontsize=13, fontweight="bold", y=0.98)
     fig.patch.set_facecolor("#FAFBFC")
 
-    #  Left: State Machine 
     ax = axes[0]
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 8)
@@ -249,36 +219,30 @@ def draw_temperature_lifecycle():
     state_box(ax, 5, 0.8, 3.2, 0.9, "UNHEALTHY",
               "Immediate eviction", "#FDEDEC", RED)
 
-    # INNER → OUTER
     ax.annotate("", xy=(6.9, 4.05), xytext=(6.9, 5.95),
                 arrowprops=dict(arrowstyle="-|>", color=RED, lw=2.0), zorder=5)
     ax.text(8.2, 5.0, "T ≥ 0.55\n(overheated)", ha="center",
             fontsize=8.5, color=RED, fontweight="bold")
 
-    # OUTER → INNER
     ax.annotate("", xy=(3.1, 5.95), xytext=(3.1, 4.05),
                 arrowprops=dict(arrowstyle="-|>", color=GREEN, lw=2.0), zorder=5)
     ax.text(1.6, 5.0, "T ≤ 0.30\n+ dwell OK\n(cooled)", ha="center",
             fontsize=8.5, color=GREEN, fontweight="bold")
 
-    # INNER → UNHEALTHY
     ax.annotate("", xy=(5, 1.28), xytext=(5, 2.98),
                 arrowprops=dict(arrowstyle="-|>", color=RED, lw=2.0,
                                 linestyle="dashed"), zorder=5)
     ax.text(6.9, 2.1, "is_healthy\n= False", ha="center",
             fontsize=8, color=RED)
 
-    # UNHEALTHY → OUTER
     ax.annotate("", xy=(3.5, 3.25), xytext=(4.0, 1.28),
                 arrowprops=dict(arrowstyle="-|>", color=BLUE, lw=1.5,
                                 connectionstyle="arc3,rad=0.3"), zorder=5)
     ax.text(2.0, 2.3, "moved to\nouter", ha="center", fontsize=8, color=BLUE)
 
-    # Self-loop INNER (EMA rising)
     ax.text(5, 7.4, "EMA: T ← α·raw + (1-α)·T", ha="center",
             fontsize=8, color=GRAY, style="italic")
 
-    #  Right: Temperature Formula Breakdown 
     ax2 = axes[1]
     ax2.set_facecolor("#FAFBFC")
     ax2.set_title("Temperature Composition (α = 0.60)", fontsize=11,
@@ -327,10 +291,6 @@ def draw_temperature_lifecycle():
     plt.close()
 
 
-
-# 3. Rotation Flowchart
-
-
 def draw_flowchart():
     fig, ax = plt.subplots(figsize=(9, 13))
     ax.set_xlim(0, 9)
@@ -372,7 +332,6 @@ def draw_flowchart():
             ax.text(mx + 0.15, my, label, fontsize=8, color=color,
                     fontweight="bold", zorder=6)
 
-    #  Blocks 
     box(4.5, 12.3, 3.5, 0.7, "START: Rotation Daemon wakes\n(every rotation_interval sec)",
         color="#D5F5E3", edge=GREEN, fontsize=8.5)
 
@@ -385,7 +344,6 @@ def draw_flowchart():
 
     diamond(4.5, 9.85, 4.5, 0.75, "Any inner server\nT ≥ heat_threshold?")
 
-    # YES path
     arr(6.75, 9.85, 7.5, 9.85, "YES", color=RED)
     box(8.1, 9.85, 1.5, 0.6, "Cap evictions\n≤ max(1,|I|/3)", "#FADBD8", RED, fontsize=7.5)
     arr(8.1, 9.55, 8.1, 8.75)
@@ -394,7 +352,6 @@ def draw_flowchart():
     box(8.1, 7.05, 1.5, 0.55, "Move server\ninner→outer", "#FADBD8", RED, fontsize=7.5)
     arr(7.35, 7.05, 5.85, 7.05)
 
-    # NO path from diamond
     arr(4.5, 9.47, 4.5, 8.85, "NO", color=GRAY)
 
     box(4.5, 8.55, 4.5, 0.55, "Log rotation event, update timestamps",
@@ -404,7 +361,6 @@ def draw_flowchart():
 
     diamond(4.5, 7.28, 4.5, 0.7, "Outer server exists\nAND coolest T ≤ cool_threshold\nAND dwell OK?")
 
-    # YES promote
     arr(4.5, 6.93, 4.5, 6.25, "YES", color=GREEN)
     box(4.5, 5.95, 4.2, 0.55, "Pop from outer heap\nMove server outer→inner", "#D5F5E3", GREEN, fontsize=8.5)
 
@@ -412,28 +368,23 @@ def draw_flowchart():
 
     diamond(4.5, 4.7, 4.5, 0.65, "Any inner server\nis_healthy = False?")
 
-    # YES health evict
     arr(6.75, 4.7, 7.8, 4.7, "YES", color=RED)
     box(8.0, 4.7, 1.7, 0.55, "Health evict\n→ outer", "#FADBD8", RED, fontsize=7.5)
     arr(8.0, 4.42, 8.0, 3.75)
     ax.text(8.0, 3.55, "done", ha="center", fontsize=8, color=GRAY)
 
-    # NO from promote
     arr(2.25, 7.28, 1.2, 7.28, "NO", color=GRAY, rad=0.0)
     arr(1.2, 7.28, 1.2, 4.7)
     arr(1.2, 4.7, 2.25, 4.7)
 
-    # NO from health
     arr(4.5, 4.37, 4.5, 3.75)
 
     diamond(4.5, 3.4, 4.0, 0.65, "|I| < min_inner?")
 
-    # YES emergency
     arr(6.5, 3.4, 7.5, 3.4, "YES", color=ORANGE)
     box(8.1, 3.4, 1.5, 0.55, "Emergency:\npull any server", "#FEF9E7", ORANGE, fontsize=7.5)
     arr(8.1, 3.12, 8.1, 2.45)
 
-    # NO from min_inner
     arr(4.5, 3.07, 4.5, 2.45)
 
     box(4.5, 2.15, 4.5, 0.55, "Sleep rotation_interval seconds",
@@ -444,7 +395,6 @@ def draw_flowchart():
     box(4.5, 1.0, 3.5, 0.55, "RETURN to START",
         color="#D5F5E3", edge=GREEN, fontsize=8.5)
 
-    #  Annotations 
     ax.text(0.25, 9.85, "Fix: Thundering\nHerd Prevention",
             ha="left", fontsize=7.5, color=ORANGE, style="italic")
     ax.text(0.25, 7.28, "Fix: Flapping\nPrevention\n(dwell check)",
@@ -455,10 +405,6 @@ def draw_flowchart():
                 facecolor="#FAFBFC")
     print(" Saved: rotation_flowchart.png")
     plt.close()
-
-
-
-# Main
 
 
 if __name__ == "__main__":

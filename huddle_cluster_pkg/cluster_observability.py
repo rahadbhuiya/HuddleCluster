@@ -1,44 +1,5 @@
 """
-HuddleCluster — Observability
-================================
-Structured JSON logging and distributed trace IDs for a HuddleCluster
-master. This is the fourth and final piece of Level 4 (Observability &
-Control Plane), sitting alongside the circuit breaker, rate limiter, and
-canary deployment manager.
-
-What it does
-------------
-1. **Structured JSON logging** — ``configure_logging()`` swaps the target
-   logger's handlers for one that emits single-line JSON records
-   (``ts``, ``level``, ``logger``, ``service``, ``message``, plus
-   ``trace_id`` / ``node_id`` / ``fields`` when present) instead of plain
-   text. Safe to call multiple times — it's a no-op after the first call.
-2. **Distributed trace IDs** — every inbound HTTP request to the master is
-   assigned a trace ID: propagated from an ``X-Trace-Id`` request header if
-   the caller already has one (e.g. an upstream load balancer or another
-   HuddleCluster node), otherwise minted fresh. The trace ID is echoed back
-   on the response (``X-Trace-Id``) and attached to every log line and
-   event recorded while handling that request, via a thread-local context
-   — so a single ``trace_id`` lets you grep one request's whole story out
-   of the logs, across node joins, heartbeats, scheduler picks, and
-   control-plane actions (canary/breaker/rate-limit).
-3. **In-memory event ring buffer** — ``record_event()`` appends a
-   structured event (independent of the logging handlers) that's queryable
-   via ``GET /v1/observability/logs`` without needing a log aggregator.
-
-REST endpoints (mounted when ``observability=ClusterObservability(...)``):
-
-    GET /v1/observability/status   → config + counters + recent events
-    GET /v1/observability/logs     → queryable event buffer
-                                      (?limit=&trace_id=&event=&node_id=)
-
-Every other JSON/text response from the master (regardless of which
-endpoint) also gets an ``X-Trace-Id`` response header and a buffered
-``http_request`` event when observability is attached.
-
-Author : Rahad Bhuiya
-Version: 4.3.0
-License: MIT
+Structured JSON logging, thread-local trace IDs, and optional OTLP export.
 """
 
 from __future__ import annotations
@@ -54,11 +15,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
-
-
-# Trace context (thread-local — one HTTP request is handled per thread
-# in http.server's default threading model, so this is safe without
-# needing to pass trace_id through every function signature).
 
 
 class _TraceLocal(threading.local):
@@ -85,9 +41,6 @@ class _TraceFilter(logging.Filter):
         if not hasattr(record, "trace_id"):
             record.trace_id = current_trace_id()
         return True
-
-
-# Structured JSON log formatter
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -119,9 +72,6 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
-# Buffered event record
-
-
 @dataclass
 class LogEvent:
     """One structured event in the in-memory ring buffer."""
@@ -146,34 +96,8 @@ class LogEvent:
         return d
 
 
-# ClusterObservability
-
-
 class ClusterObservability:
-    """
-    Observability manager for HuddleCluster.
-
-    Attach to a MasterNode::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_observability import ClusterObservability
-
-        obs    = ClusterObservability(service_name="huddle-cluster-prod")
-        master = MasterNode(port=7070, observability=obs)
-        master.start()
-
-    Once attached, every request handled by the master's HTTP server gets
-    a trace ID (propagated or minted), the process logger switches to JSON
-    output, and recent events become queryable::
-
-        curl http://localhost:7070/v1/observability/status
-        curl http://localhost:7070/v1/observability/logs?limit=20
-        curl -H "X-Trace-Id: my-existing-trace" http://localhost:7070/v1/status
-
-    Other components (scheduler, canary, circuit breaker, ...) can also
-    call ``record_event()`` directly to fold their own state changes into
-    the same trace-correlated event stream.
-    """
+    """Observability manager for HuddleCluster."""
 
     def __init__(
         self,
@@ -187,36 +111,7 @@ class ClusterObservability:
         otlp_flush_interval_sec: float = 5.0,
         otlp_timeout_sec: float = 3.0,
     ) -> None:
-        """
-        Args:
-            service_name: Included as the ``service`` field on every JSON
-                          log line and reported in status().
-            json_logs:    If True (default), attaching this instance to a
-                          MasterNode reconfigures logging to emit JSON.
-                          Set False to keep buffered events/trace IDs
-                          without touching the logging config.
-            log_level:    Level applied to the reconfigured logger.
-            buffer_size:  Max events kept in the in-memory ring buffer.
-            logger_name:  Logger to reconfigure. None = root logger (so
-                          every module's log lines become JSON). Pass a
-                          specific name to scope the change narrowly.
-            otlp_endpoint: Base URL of an OTLP/HTTP collector, e.g.
-                          ``"http://localhost:4318"``. When set, buffered
-                          events are pushed to ``{endpoint}/v1/logs`` as
-                          OTLP logs (JSON encoding — no protobuf/grpc
-                          dependency needed) on a background thread. When
-                          unset (default), events stay local — query them
-                          via GET /v1/observability/logs or ship your own
-                          way. This is intentionally best-effort: export
-                          failures are logged and retried next interval,
-                          never raised into request-handling code.
-            otlp_headers: Extra HTTP headers for the OTLP export request,
-                          e.g. ``{"Authorization": "Bearer ..."}`` for a
-                          collector that requires auth.
-            otlp_flush_interval_sec: How often to export newly-recorded
-                          events. Ignored if otlp_endpoint is unset.
-            otlp_timeout_sec: HTTP timeout for each export call.
-        """
+        """Args:"""
         if buffer_size <= 0:
             raise ValueError("buffer_size must be > 0")
         if otlp_endpoint and otlp_flush_interval_sec <= 0:
@@ -240,13 +135,12 @@ class ClusterObservability:
 
         self._lock  = threading.RLock()
         self._events: List[LogEvent] = []
-        self._exported_index = 0   # index into _events already sent via OTLP
+        self._exported_index = 0
         self._request_count = 0
         self._master: Optional[Any] = None
         self._logging_configured = False
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any) -> None:
@@ -272,7 +166,6 @@ class ClusterObservability:
             self._otlp_thread = None
 
     
-    # Structured JSON logging
     
 
     def configure_logging(self, logger_name: Optional[str] = None) -> None:
@@ -293,7 +186,6 @@ class ClusterObservability:
         target._huddle_json_configured = True   # type: ignore[attr-defined]
 
     
-    # Trace context
     
 
     def start_trace(self, incoming_trace_id: Optional[str] = None) -> str:
@@ -301,7 +193,7 @@ class ClusterObservability:
         Begin a trace on the current thread: reuse ``incoming_trace_id``
         if given and non-empty (propagation from an upstream caller),
         otherwise mint a new one. Returns the trace ID now active on this
-        thread — callers should echo it back (e.g. as a response header).
+        thread - callers should echo it back (e.g. as a response header).
         """
         trace_id = (
             incoming_trace_id.strip()
@@ -316,7 +208,6 @@ class ClusterObservability:
         _trace_local.trace_id = None
 
     
-    # Event recording
     
 
     def record_event(
@@ -327,20 +218,7 @@ class ClusterObservability:
         level: str = "info",
         **fields: Any,
     ) -> LogEvent:
-        """
-        Record a structured event: buffered for GET /v1/observability/logs
-        *and* emitted through the logging pipeline (so it appears in JSON
-        log output too, correlated by trace_id).
-
-        Args:
-            event:    Short event name, e.g. "http_request", "node_join".
-            node_id:  Optional node this event concerns.
-            trace_id: Explicit trace ID. Defaults to the current thread's
-                      active trace (set via start_trace()).
-            level:    debug/info/warning/error/critical.
-            **fields: Arbitrary extra structured fields (e.g. status=200,
-                      duration_ms=12.4).
-        """
+        """Record a structured event: buffered for GET /v1/observability/logs *and* emitted through the logging pipeline (so it appears in JSON log output too, correlated by trace_id)."""
         trace_id = trace_id or current_trace_id()
         evt = LogEvent(
             event=event, trace_id=trace_id, node_id=node_id,
@@ -414,14 +292,13 @@ class ClusterObservability:
         return result
 
     
-    # OTLP export (optional — best-effort, never blocks request handling)
     
 
     def _otlp_export_loop(self) -> None:
         while not self._otlp_stop_event.is_set():
             self._otlp_export_once()
             self._otlp_stop_event.wait(self.otlp_flush_interval)
-        self._otlp_export_once()   # final flush on shutdown
+        self._otlp_export_once()
 
     def _otlp_export_once(self) -> None:
         with self._lock:
@@ -475,9 +352,6 @@ class ClusterObservability:
                 "attributes": attributes,
             }
             if evt.trace_id:
-                # OTLP wants 16-byte (32 hex char) trace IDs; ours are 16
-                # hex chars (8 bytes) — left-pad rather than reject, so
-                # collectors that validate length still accept the record.
                 record["traceId"] = evt.trace_id.rjust(32, "0")
             log_records.append(record)
 

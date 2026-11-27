@@ -12,10 +12,6 @@ import pytest
 from huddle_cluster_pkg.cluster_master import MasterNode, NodeRecord
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket()
@@ -58,7 +54,6 @@ def _post(port, path, payload, api_key=None):
         with urllib.request.urlopen(req, timeout=3) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
-        # Read the error body — server always returns JSON
         return json.loads(e.read())
 
 
@@ -77,10 +72,6 @@ def _delete(port, path, api_key=None):
         return json.loads(e.read())
 
 
-
-# Fixtures
-
-
 @pytest.fixture
 def master():
     port = _free_port()
@@ -89,10 +80,6 @@ def master():
     time.sleep(0.1)
     yield m
     m.stop()
-
-
-
-# Tests
 
 
 class TestHealth:
@@ -220,7 +207,6 @@ class TestHeartbeat:
         before_node = _get(master.port, "/nodes/hb4")
         _post(master.port, "/nodes/hb4/heartbeat", {})
         after_node = _get(master.port, "/nodes/hb4")
-        # after heartbeat, last_seen_ago should be smaller
         assert after_node["last_seen_ago_sec"] <= before_node["last_seen_ago_sec"]
 
 
@@ -371,7 +357,6 @@ class TestHeartbeatTimeout:
             time.sleep(2.5)
             node = _get(port, "/nodes/td2")
             assert node["status"] == "dead"
-            # Heartbeat revives the node
             _post(port, "/nodes/td2/heartbeat", {})
             node2 = _get(port, "/nodes/td2")
             assert node2["status"] == "alive"
@@ -435,7 +420,7 @@ class TestAutoRecoveryFlapping:
             _post(m.port, "/nodes/join", {
                 "node_id": "fl1", "address": "127.0.0.1", "port": 9200,
             })
-            time.sleep(1.3)   # let it time out once
+            time.sleep(1.3)
             node = _get(m.port, "/nodes/fl1")
             assert node["status"] == "dead"
 
@@ -453,12 +438,11 @@ class TestAutoRecoveryFlapping:
                 "node_id": "fl2", "address": "127.0.0.1", "port": 9201,
             })
             for _ in range(3):
-                time.sleep(0.7)                       # let it die
+                time.sleep(0.7)
                 node = _get(m.port, "/nodes/fl2")
                 assert node["status"] == "dead"
-                _post(m.port, "/nodes/fl2/heartbeat", {})  # bring it back
+                _post(m.port, "/nodes/fl2/heartbeat", {})
                 node = _get(m.port, "/nodes/fl2")
-                # after the 3rd death+recover, it must be quarantined not alive
             assert node["status"] == "quarantined"
             assert node["death_count"] == 3
         finally:
@@ -486,17 +470,15 @@ class TestAutoRecoveryFlapping:
             assert node["status"] == "quarantined"
             assert node["consecutive_alive_heartbeats"] == 1
 
-            # 2nd heartbeat — still quarantined (need 3 total)
             _post(m.port, "/nodes/fl3/heartbeat", {})
             node = _get(m.port, "/nodes/fl3")
             assert node["status"] == "quarantined"
             assert node["consecutive_alive_heartbeats"] == 2
 
-            # 3rd heartbeat — now promoted to alive
             _post(m.port, "/nodes/fl3/heartbeat", {})
             node = _get(m.port, "/nodes/fl3")
             assert node["status"] == "alive"
-            assert node["recent_deaths"] == []   # clean slate after promotion
+            assert node["recent_deaths"] == []
         finally:
             m.stop()
 
@@ -561,7 +543,7 @@ class TestAutoRecoveryFlapping:
             node = _get(m.port, "/nodes/fl7")
             assert node["status"] == "quarantined"
 
-            time.sleep(0.7)   # stop heartbeating — should time out again
+            time.sleep(0.7)
             node = _get(m.port, "/nodes/fl7")
             assert node["status"] == "dead"
             assert node["death_count"] == 3
@@ -576,13 +558,13 @@ class TestAutoRecoveryFlapping:
             _post(m.port, "/nodes/join", payload)
             for _ in range(2):
                 time.sleep(0.7)
-                _post(m.port, "/nodes/join", payload)   # rejoin instead of heartbeat
+                _post(m.port, "/nodes/join", payload)
                 node = _get(m.port, "/nodes/fl8")
                 if node["status"] != "quarantined":
                     assert node["status"] == "alive"
 
             time.sleep(0.7)
-            _post(m.port, "/nodes/join", payload)   # 3rd rejoin-while-dead
+            _post(m.port, "/nodes/join", payload)
             node = _get(m.port, "/nodes/fl8")
             assert node["status"] == "quarantined"
         finally:
@@ -597,25 +579,22 @@ class TestAutoRecoveryFlapping:
             _post(m.port, "/nodes/join", {
                 "node_id": "fl9", "address": "127.0.0.1", "port": 9208,
             })
-            time.sleep(0.5)                          # 1st death
+            time.sleep(0.5)
             node = _get(m.port, "/nodes/fl9")
             assert node["status"] == "dead"
             _post(m.port, "/nodes/fl9/heartbeat", {})
             node = _get(m.port, "/nodes/fl9")
             assert node["status"] == "alive"
 
-            # Stay alive (keep heartbeating under the timeout) long enough
-            # for the 1st death to fall outside the flap window.
             for _ in range(4):
                 time.sleep(0.15)
                 _post(m.port, "/nodes/fl9/heartbeat", {})
 
-            time.sleep(0.5)                           # 2nd death, window reset
+            time.sleep(0.5)
             node = _get(m.port, "/nodes/fl9")
             assert node["status"] == "dead"
             _post(m.port, "/nodes/fl9/heartbeat", {})
             node = _get(m.port, "/nodes/fl9")
-            # Only 1 death inside the current window — should be alive, not quarantined
             assert node["status"] == "alive"
         finally:
             m.stop()
@@ -639,7 +618,7 @@ class TestAutoRecoveryPurge:
             node = _get(port, "/nodes/pg1")
             assert node["status"] == "dead"
 
-            time.sleep(1.5)   # exceed purge_after_sec since it died
+            time.sleep(1.5)
             with pytest.raises(urllib.error.HTTPError) as exc:
                 _get(port, "/nodes/pg1")
             assert exc.value.code == 404
@@ -657,7 +636,7 @@ class TestAutoRecoveryPurge:
                 "node_id": "pg2", "address": "127.0.0.1", "port": 9301,
             })
             time.sleep(1.5)
-            node = _get(port, "/nodes/pg2")   # should still exist, just dead
+            node = _get(port, "/nodes/pg2")
             assert node["status"] == "dead"
         finally:
             m.stop()
@@ -683,13 +662,13 @@ class TestAutoRecoveryPurge:
             m.stop()
 
     def test_quarantined_node_not_purged(self):
-        """Quarantined nodes are actively heartbeating — purge must not touch them."""
+        """Quarantined nodes are actively heartbeating - purge must not touch them."""
         port = _free_port()
         m = MasterNode(
             host="127.0.0.1", port=port,
             heartbeat_timeout_sec=0.4,
             flap_threshold=2,
-            purge_after_sec=2.0,     # must be > timeout, see warning in __init__
+            purge_after_sec=2.0,
         )
         m.start()
         time.sleep(0.1)
@@ -703,14 +682,11 @@ class TestAutoRecoveryPurge:
             node = _get(port, "/nodes/pg4")
             assert node["status"] == "quarantined"
 
-            # Keep sending on-time heartbeats (comfortable margin under the
-            # 0.4s timeout) — since it never goes back to "dead", purge logic
-            # (which only ever applies to status == "dead") must never apply.
             for _ in range(4):
                 time.sleep(0.15)
                 _post(port, "/nodes/pg4/heartbeat", {})
 
-            node = _get(port, "/nodes/pg4")   # must still exist, never purged
+            node = _get(port, "/nodes/pg4")
             assert node["node_id"] == "pg4"
             assert node["status"] in ("quarantined", "alive")
         finally:
@@ -779,10 +755,8 @@ class TestPrometheusMetrics:
         _post(master.port, "/nodes/join", {
             "node_id": "m5", "address": "127.0.0.1", "port": 9404,
         })
-        _post(master.port, "/nodes/m5/heartbeat", {})   # no metrics payload
+        _post(master.port, "/nodes/m5/heartbeat", {})
         text = _get_text(master.port, "/metrics")
-        # No node in this test ever forwarded fairness_score, so the whole
-        # metric family should be absent rather than printed as 0.
         assert "huddle_node_fairness_score" not in text
 
     def test_metrics_quarantined_node_shows_half(self):
@@ -823,7 +797,7 @@ class TestClusterHealthMonitoring:
             _post(port, "/nodes/join", {
                 "node_id": "ch1", "address": "127.0.0.1", "port": 9500,
             })
-            time.sleep(0.8)   # node dies, ratio drops to 0%, but feature is off
+            time.sleep(0.8)
             assert events == []
         finally:
             m.stop()
@@ -838,7 +812,7 @@ class TestClusterHealthMonitoring:
             on_cluster_unhealthy=lambda s: events.append(s),
         )
         m.start()
-        time.sleep(0.5)   # no nodes ever joined
+        time.sleep(0.5)
         try:
             assert events == []
         finally:
@@ -850,7 +824,7 @@ class TestClusterHealthMonitoring:
         m = MasterNode(
             host="127.0.0.1", port=port,
             heartbeat_timeout_sec=0.3,
-            unhealthy_alive_ratio=0.5,   # need >=50% alive
+            unhealthy_alive_ratio=0.5,
             on_cluster_unhealthy=lambda s: events.append(s),
         )
         m.start()
@@ -862,11 +836,10 @@ class TestClusterHealthMonitoring:
             _post(port, "/nodes/join", {
                 "node_id": "ch3", "address": "127.0.0.1", "port": 9502,
             })
-            # keep ch3 alive, let ch2 die -> 1/2 = 50%, not below threshold yet
             for _ in range(3):
                 time.sleep(0.1)
                 _post(port, "/nodes/ch3/heartbeat", {})
-            time.sleep(0.5)   # ch2 times out, ch3 also stops -> 0/2 alive
+            time.sleep(0.5)
             assert len(events) >= 1
             assert events[-1]["alive_ratio"] < 0.5
         finally:
@@ -889,10 +862,10 @@ class TestClusterHealthMonitoring:
             _post(port, "/nodes/join", {
                 "node_id": "ch4", "address": "127.0.0.1", "port": 9503,
             })
-            time.sleep(0.6)   # dies -> 0/1 alive -> unhealthy
+            time.sleep(0.6)
             assert len(unhealthy_events) >= 1
 
-            _post(port, "/nodes/ch4/heartbeat", {})   # recovers -> 1/1 alive
+            _post(port, "/nodes/ch4/heartbeat", {})
             time.sleep(0.2)
             assert len(recovered_events) >= 1
         finally:
@@ -980,7 +953,7 @@ class TestAuthentication:
     def test_health_never_requires_auth(self):
         m = self._make_master({"secret-admin": "admin"})
         try:
-            resp = _get(m.port, "/health")   # no api_key passed
+            resp = _get(m.port, "/health")
             assert resp["status"] == "ok"
         finally:
             m.stop()
@@ -1029,7 +1002,6 @@ class TestAuthentication:
             resp = _delete(m.port, "/nodes/auth3", api_key="view-key")
             assert resp["ok"] is False
             assert "permission" in resp.get("error", "")
-            # Confirm the node was NOT actually removed by the rejected attempt
             node = _get(m.port, "/nodes/auth3", api_key="admin-key")
             assert node["node_id"] == "auth3"
         finally:
@@ -1067,14 +1039,7 @@ class TestAuthentication:
             m.stop()
 
     def test_unrecognized_role_has_no_access(self):
-        """
-        A key mapped to a typo'd/unknown role fails closed — as of
-        v4.15.0, this now fails fast at MasterNode construction time
-        (a clear ValueError naming the bad role and valid options)
-        rather than silently starting up and only denying access when
-        a request actually comes in. Strictly safer: a typo is caught
-        at deploy time instead of surfacing as mysterious 403s later.
-        """
+        """A key mapped to a typo'd/unknown role fails closed - as of v4.15.0, this now fails fast at MasterNode construction time (a clear ValueError naming the bad role and valid options)"""
         with pytest.raises(ValueError, match="unknown role 'superadmin'"):
             self._make_master({"odd-key": "superadmin"})
 
@@ -1095,7 +1060,7 @@ class TestAuthentication:
                 "node_id": "auth5", "address": "127.0.0.1", "port": 9605,
             }, api_key="admin-key")
             with pytest.raises(urllib.error.HTTPError) as exc:
-                _get(m.port, "/nodes/auth5")   # no key
+                _get(m.port, "/nodes/auth5")
             assert exc.value.code == 401
         finally:
             m.stop()
@@ -1146,9 +1111,6 @@ class TestDashboard:
                     self.stack.append(tag)
 
             def handle_startendtag(self, tag, attrs):
-                # Self-closed tag like <meta .../> — never push, and the
-                # parser's own endtag-on-startendtag behavior must not pop
-                # a real open element either.
                 pass
 
             def handle_endtag(self, tag):
@@ -1175,7 +1137,7 @@ class TestDashboard:
         assert status == 200
 
     def test_dashboard_loads_even_when_master_requires_auth(self):
-        """The dashboard SHELL itself is never gated — only its API calls are."""
+        """The dashboard SHELL itself is never gated - only its API calls are."""
         port = _free_port()
         m = MasterNode(host="127.0.0.1", port=port, heartbeat_timeout_sec=60,
                         api_keys={"secret": "admin"})
@@ -1212,8 +1174,8 @@ class TestDashboard:
     def test_dashboard_includes_huddle_themed_styling(self, master):
         """Sanity check the design intent (penguin-huddle metaphor, dark theme)."""
         _, _, body = self._fetch_dashboard(master.port)
-        assert "huddle-dot" in body  # the per-node visual cluster strip
-        assert "#0E1217" in body or "0E1217" in body  # dark control-room bg
+        assert "huddle-dot" in body
+        assert "#0E1217" in body or "0E1217" in body
 
 
 class TestNodesFilteringAndPagination:
@@ -1250,7 +1212,7 @@ class TestNodesFilteringAndPagination:
         try:
             self._join(port, "fs1")
             self._join(port, "fs2")
-            time.sleep(0.7)   # both die
+            time.sleep(0.7)
             data = _get(port, "/nodes?status=dead")
             assert {n["node_id"] for n in data["nodes"]} == {"fs1", "fs2"}
             assert data["total"] == 2
@@ -1266,7 +1228,7 @@ class TestNodesFilteringAndPagination:
             self._join(port, "fm1")
             self._join(port, "fm2")
             time.sleep(0.7)
-            _post(port, "/nodes/fm1/heartbeat", {})   # fm1 alive, fm2 dead
+            _post(port, "/nodes/fm1/heartbeat", {})
             data = _get(port, "/nodes?status=alive,dead")
             assert {n["node_id"] for n in data["nodes"]} == {"fm1", "fm2"}
         finally:
@@ -1279,7 +1241,7 @@ class TestNodesFilteringAndPagination:
         time.sleep(0.1)
         try:
             self._join(port, "fx1")
-            data = _get(port, "/nodes?status=dead")   # fx1 is alive
+            data = _get(port, "/nodes?status=dead")
             assert data["nodes"] == []
             assert data["total"] == 0
         finally:
@@ -1304,7 +1266,6 @@ class TestNodesFilteringAndPagination:
         full      = _get(master.port, "/nodes")["nodes"]
         full_ids  = [n["node_id"] for n in full]
         offset_data = _get(master.port, "/nodes?offset=2")
-        # Compare node_id order only — last_seen_ago_sec changes between calls
         assert [n["node_id"] for n in offset_data["nodes"]] == full_ids[2:]
         assert offset_data["offset"] == 2
 
@@ -1351,7 +1312,7 @@ class TestNodesFilteringAndPagination:
         time.sleep(0.1)
         try:
             with pytest.raises(urllib.error.HTTPError) as exc:
-                _get(port, "/nodes?status=alive")   # no key
+                _get(port, "/nodes?status=alive")
             assert exc.value.code == 401
             data = _get(port, "/nodes?status=alive", api_key="k")
             assert data["nodes"] == []
@@ -1380,7 +1341,7 @@ class TestOpenApiSpec:
         m.start()
         time.sleep(0.1)
         try:
-            data = _get(port, "/openapi.json")   # no key passed
+            data = _get(port, "/openapi.json")
             assert "paths" in data
         finally:
             m.stop()

@@ -1,23 +1,4 @@
-"""
-benchmark_http.py — Real HTTP Benchmark for HuddleCluster
-===========================================================
-Starts 6 real FastAPI upstream servers, then routes actual
-HTTP requests through HuddleCluster, Round Robin, and Least
-Connections. Measures real network latency (not simulated).
-
-This provides the "real deployment validation" required for
-publication in applied systems venues.
-
-Usage:
-  python benchmark_http.py
-
-Requirements:
-  pip install fastapi uvicorn httpx
-
-Output:
-  http_benchmark_results.png
-  http_benchmark_results.json
-"""
+"""benchmark_http.py - Real HTTP Benchmark for HuddleCluster"""
 
 import asyncio
 import json
@@ -37,7 +18,6 @@ import matplotlib.patches as mpatches
 sys.path.insert(0, ".")
 from huddle_cluster import create_cluster, HuddleCluster
 
-#  Server config 
 SERVERS = [
     {"id": "s0", "port": 8001, "latency": 12},
     {"id": "s1", "port": 8002, "latency": 14},
@@ -49,10 +29,6 @@ SERVERS = [
 BASE_URL   = "http://127.0.0.1"
 N_REQUESTS = 300
 CONCURRENCY = 20
-
-
-
-# Server Management
 
 
 def start_servers():
@@ -72,7 +48,6 @@ def start_servers():
         )
         procs.append(p)
 
-    # Wait for servers to be ready
     print("  Starting servers", end="", flush=True)
     for s in SERVERS:
         url = f"{BASE_URL}:{s['port']}/health"
@@ -130,10 +105,6 @@ def reset_all_servers():
             pass
 
 
-
-# Balancers
-
-
 class RoundRobin:
     def __init__(self, servers):
         self.servers = servers
@@ -147,7 +118,7 @@ class RoundRobin:
             return s
 
     def record_latency(self, server, ms):
-        pass  # no-op for RR
+        pass
 
 
 class LeastConnections:
@@ -169,14 +140,9 @@ class LeastConnections:
         self.record_done(server)
 
 
-
-# HTTP Request Runner
-
-
 def send_http_request(balancer, latencies, lock, hc_cluster=None):
     """Send one real HTTP GET to the selected upstream server."""
     server = balancer.get_server()
-    # For HuddleCluster server objects, extract host/port
     if hasattr(server, "host"):
         port = server.port
         sid  = server.id
@@ -192,7 +158,6 @@ def send_http_request(balancer, latencies, lock, hc_cluster=None):
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         with lock:
             latencies.append(elapsed_ms)
-        # Feed latency back to HuddleCluster
         if hc_cluster is not None:
             hc_cluster.record_latency(server, elapsed_ms)
         elif hasattr(balancer, "record_latency"):
@@ -240,10 +205,6 @@ def run_http_benchmark(balancer, n=N_REQUESTS, concurrency=CONCURRENCY,
     }
 
 
-
-# Scenarios
-
-
 def make_hc_cluster():
     cluster = create_cluster(
         [(s["id"], "127.0.0.1", s["port"]) for s in SERVERS],
@@ -260,14 +221,11 @@ def scenario_normal():
     print("\n  SCENARIO 1: Normal Load (real HTTP)")
     reset_all_servers()
 
-    # Round Robin
     rr_r = run_http_benchmark(RoundRobin(SERVERS))
 
-    # Least Connections
     reset_all_servers()
     lc_r = run_http_benchmark(LeastConnections())
 
-    # HuddleCluster
     reset_all_servers()
     cluster = make_hc_cluster()
     hc_r    = run_http_benchmark(cluster, hc_cluster=cluster)
@@ -316,10 +274,6 @@ def scenario_server_failure():
     return rr_r, lc_r, hc_r
 
 
-
-# Summary & Charts
-
-
 def print_summary(results, names):
     print("\n" + "=" * 72)
     print(f"{'':26} {'Round Robin':>12} {'Least Conn':>12} {'Huddle':>12}  {'vs RR':>6}")
@@ -357,7 +311,6 @@ def plot_results(results, names):
                           color=list(colors.values()),
                           width=0.5, edgecolor="white", linewidth=0.8)
 
-            # % improvement label on HC bar
             base = vals[0]
             if base > 0:
                 pct   = (base - vals[2]) / base * 100
@@ -383,12 +336,7 @@ def plot_results(results, names):
     plt.show()
 
 
-
-# Main
-
-
 if __name__ == "__main__":
-    # Install deps if needed
     try:
         import httpx
         from fastapi import FastAPI
@@ -422,7 +370,6 @@ if __name__ == "__main__":
             "3. Server Failure (crash at halfway)",
         ]
 
-        # Save JSON
         json_out = {}
         for name, (rr_r, lc_r, hc_r) in zip(names, all_results):
             json_out[name] = {

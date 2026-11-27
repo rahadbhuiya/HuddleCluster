@@ -1,16 +1,5 @@
 """
-HuddleCluster — Agent Node
-===========================
-An AgentNode wraps an optional HuddleCluster instance and handles all
-communication with the MasterNode:
-
-  - Enrolls with the master on startup   (POST /v1/nodes/join)
-  - Sends periodic heartbeats with metrics  (POST /v1/nodes/{id}/heartbeat)
-  - Deregisters gracefully on shutdown   (DELETE /v1/nodes/{id})
-
-Author : Rahad Bhuiya
-Version: 2.3.0
-License: MIT
+Per-node agent that registers with MasterNode, sends heartbeats, and reports metrics.
 """
 
 from __future__ import annotations
@@ -30,43 +19,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_HEARTBEAT_INTERVAL: float = 10.0
 DEFAULT_JOIN_RETRY: int = 5
 DEFAULT_JOIN_BACKOFF: float = 2.0
-DEFAULT_REQUEST_TIMEOUT: float = 3.0       # per-HTTP-call socket timeout (join/heartbeat/leave)
+DEFAULT_REQUEST_TIMEOUT: float = 3.0
 _API_V1 = "/v1"
 
 
 class AgentNode:
-    """
-    Registers with a MasterNode and sends periodic heartbeats.
-
-    Usage::
-
-        from huddle_cluster_pkg import AgentNode
-
-        agent = AgentNode(
-            node_id="web-01",
-            master_url="http://192.168.1.10:7070",
-            port=8080,
-        )
-        agent.start()
-        # ... use normally ...
-        agent.stop()
-
-    Pair with a HuddleCluster to forward live thermal metrics::
-
-        from huddle_cluster import HuddleCluster, create_cluster
-        from huddle_cluster_pkg import AgentNode
-
-        cluster = create_cluster(["s1:8001", "s2:8002"])
-        cluster.start()
-
-        agent = AgentNode(
-            node_id="lb-01",
-            master_url="http://master:7070",
-            port=8080,
-            cluster=cluster,
-        )
-        agent.start()
-    """
+    """Registers with a MasterNode and sends periodic heartbeats."""
 
     def __init__(
         self,
@@ -117,7 +75,6 @@ class AgentNode:
         self._lock = threading.Lock()
 
     
-    # Properties
     
 
     @property
@@ -137,24 +94,14 @@ class AgentNode:
         return self._address
 
     
-    # Public
     
 
     def start(self, retry: int = DEFAULT_JOIN_RETRY) -> None:
-        """
-        Start the agent. Returns immediately (does not block).
-
-        The initial join (with retry/backoff) and the heartbeat loop both
-        run inside the same background thread, so a slow or unreachable
-        master never blocks the calling thread — including on platforms
-        where a failed connection takes the full socket timeout to give
-        up rather than failing instantly (observed on Windows when
-        connecting to a port nothing is listening on).
-        """
+        """Start the agent. Returns immediately (does not block)."""
         if self._running:
             raise RuntimeError("AgentNode is already running")
         self._running = True
-        self._stop_event.clear()        # allow start() -> stop() -> start() reuse
+        self._stop_event.clear()
         self._hb_thread = threading.Thread(
             target=self._run,
             args=(retry,),
@@ -177,7 +124,7 @@ class AgentNode:
         if not self._running:
             return
         self._running = False
-        self._stop_event.set()          # wake the sleeping heartbeat thread
+        self._stop_event.set()
         if self._joined:
             self._send_leave()
         if self._hb_thread:
@@ -202,7 +149,6 @@ class AgentNode:
         }
 
     
-    # Internal — TLS setup
     
 
     @staticmethod
@@ -212,23 +158,12 @@ class AgentNode:
         tls_client_cert: Optional[str],
         tls_client_key: Optional[str],
     ) -> Optional[ssl.SSLContext]:
-        """
-        Build an SSLContext for connecting to an HTTPS master. Returns
-        None for the all-defaults case (verify against the system trust
-        store, no client cert) — urllib does that itself without a
-        context, so there's no need to build one. Ignored entirely for
-        http:// masters.
-        """
+        """Build an SSLContext for connecting to an HTTPS master. Returns None for the all-defaults case (verify against the system trust store, no client cert) - urllib does that itself without a"""
         if tls_verify and not tls_ca_certs and not tls_client_cert:
-            return None   # default behavior — let urlopen use its own default context
+            return None
 
         ctx = ssl.create_default_context(cafile=tls_ca_certs)
         if not tls_verify:
-            # For self-signed/dev certs. NEVER do this against a real
-            # production master over an untrusted network — it defeats
-            # TLS's protection against man-in-the-middle. Use
-            # tls_ca_certs (point at the CA/cert that signed the
-            # master's certificate) instead, whenever possible.
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         if tls_client_cert:
@@ -242,7 +177,6 @@ class AgentNode:
         return urllib.request.urlopen(req, timeout=timeout)
 
     
-    # Internal — join
     
 
     def _join_with_retry(self, max_retry: int) -> None:
@@ -257,7 +191,7 @@ class AgentNode:
                     attempt, max_retry, wait,
                 )
                 if self._stop_event.wait(timeout=wait):
-                    return    # stop() requested during backoff — exit quietly
+                    return
         logger.error(
             "AgentNode '%s' failed to join master after %d attempts",
             self._node_id, max_retry,
@@ -282,12 +216,10 @@ class AgentNode:
         return False
 
     
-    # Internal — heartbeat loop
     
 
     def _heartbeat_loop(self) -> None:
         while self._running:
-            # wait() returns True if event was set (stop called), False on timeout
             if self._stop_event.wait(timeout=self._interval):
                 break
             if not self._running:
@@ -295,13 +227,7 @@ class AgentNode:
             self._send_heartbeat()
 
     def _send_heartbeat(self) -> bool:
-        """
-        Send one heartbeat to the master.
-
-        State updates are done inside the lock; callbacks are fired
-        OUTSIDE the lock so that any callback can safely call back into
-        the agent without risking a deadlock.
-        """
+        """Send one heartbeat to the master."""
         metrics: Dict[str, Any] = {}
         if self._cluster is not None:
             try:
@@ -319,9 +245,8 @@ class AgentNode:
         url  = f"{_API_V1}/nodes/{self._node_id}/heartbeat"
         resp = self._post(url, {"metrics": metrics})
         ok              = bool(resp and resp.get("ok"))
-        master_reachable = resp is not None   # got any HTTP response at all
+        master_reachable = resp is not None
 
-        # -- update state under lock; record what post-lock actions to take --
         fire_unreachable = False
         fire_recovered   = False
         should_rejoin    = False
@@ -344,13 +269,9 @@ class AgentNode:
                 )
                 if self._consecutive_failures == 1:
                     fire_unreachable = True
-                # If master IS reachable but returned an error (e.g. it
-                # restarted and lost our registration), re-join every 3
-                # consecutive failures so the next heartbeat can succeed.
                 if master_reachable and self._consecutive_failures % 3 == 0:
                     should_rejoin = True
 
-        #  fire actions OUTSIDE the lock 
 
         if should_rejoin:
             if self._send_join():
@@ -363,7 +284,6 @@ class AgentNode:
                     self._on_recovered()
                 except Exception:
                     logger.exception("on_recovered callback raised")
-            # Re-register so master re-adds us if it had dropped us.
             if not should_rejoin:
                 self._send_join()
 
@@ -376,7 +296,6 @@ class AgentNode:
         return ok
 
     
-    # Internal — leave
     
 
     def _send_leave(self) -> None:
@@ -393,17 +312,10 @@ class AgentNode:
             logger.warning("Leave request failed (master may be down): %s", exc)
 
     
-    # Internal — HTTP helper
     
 
     def _post(self, path: str, payload: Dict) -> Optional[Dict]:
-        """
-        POST JSON to master.  Returns:
-          - The parsed JSON body on any HTTP response (200 or 4xx/5xx).
-          - None when the master is unreachable (connection refused, timeout, etc.).
-        Distinguishing these two lets callers know whether the master is *up*
-        even if it rejected the request.
-        """
+        """POST JSON to master.  Returns: - The parsed JSON body on any HTTP response (200 or 4xx/5xx)."""
         url  = f"{self._master}{path}"
         data = json.dumps(payload).encode()
         req  = urllib.request.Request(url, data=data, method="POST")
@@ -415,14 +327,11 @@ class AgentNode:
             with self._urlopen(req, self._request_timeout) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            # Master IS reachable but returned 4xx/5xx — read the JSON body.
-            # HTTPError must be caught BEFORE URLError (it is a subclass of it).
             try:
                 return json.loads(exc.read())
             except Exception:
                 return {"ok": False, "error": str(exc)}
         except urllib.error.URLError as exc:
-            # Connection refused, network timeout, DNS failure — master is DOWN.
             reason = getattr(exc, "reason", exc)
             if isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc):
                 logger.warning(
@@ -442,7 +351,6 @@ class AgentNode:
             return None
 
     
-    # Internal — address detection
     
 
     @staticmethod

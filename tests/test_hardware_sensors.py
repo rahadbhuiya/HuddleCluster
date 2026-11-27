@@ -1,8 +1,3 @@
-"""
-Unit tests for Real-Time Hardware Sensor Integration (CPU / GPU NVML).
-v4.23.0
-"""
-
 import time
 import unittest
 from huddle_cluster import HuddleCluster, Server
@@ -22,21 +17,18 @@ class TestHardwareSensors(unittest.TestCase):
         )
 
     def test_hardware_stress_calculation(self):
-        # Baseline cool temps
         cool_stress = self.reader.calculate_hardware_stress(
             cpu_temp_c=40.0,
             cpu_util_pct=10.0,
         )
         self.assertLess(cool_stress, 0.25)
 
-        # High CPU stress near throttle limit (85C)
         hot_cpu_stress = self.reader.calculate_hardware_stress(
             cpu_temp_c=85.0,
             cpu_util_pct=95.0,
         )
         self.assertGreaterEqual(hot_cpu_stress, 0.8)
 
-        # High GPU temperature and VRAM saturation
         hot_gpu_stress = self.reader.calculate_hardware_stress(
             cpu_temp_c=45.0,
             cpu_util_pct=20.0,
@@ -67,9 +59,6 @@ class TestHardwareSensors(unittest.TestCase):
         self.assertIn("s1", status["servers"])
         self.assertGreaterEqual(status["servers"]["s1"]["thermal_stress"], 0.8)
 
-        # Test temperature fusion:
-        # Latency temp = 0.20, Hardware stress >= 0.80, weight = 0.50
-        # Fused = 0.5 * 0.20 + 0.5 * stress >= 0.50
         fused = manager.fuse_temperature("s1", latency_temp=0.20)
         self.assertGreaterEqual(fused, 0.50)
 
@@ -91,9 +80,8 @@ class TestHardwareSensors(unittest.TestCase):
         cluster.add_server(s2, force_inner=True)
 
         s1.last_rotated = time.monotonic() - 10.0
-        s1.temperature = 0.15  # Low latency temp
+        s1.temperature = 0.15
 
-        # Record extreme silicon stress on s1 (GPU boiling at 90C + 98% VRAM)
         cluster.record_hardware_telemetry(
             server_id="s1",
             cpu_temp_c=85.0,
@@ -101,10 +89,8 @@ class TestHardwareSensors(unittest.TestCase):
             vram_usage_ratio=0.98,
         )
 
-        # s1's temperature should now be fused above 0.60 heat threshold
         self.assertGreaterEqual(s1.temperature, 0.60)
 
-        # Rotation should evict s1 purely due to hardware stress
         rotated = cluster.rotate()
         self.assertTrue(rotated)
         self.assertIn(s1, cluster.outer_servers())

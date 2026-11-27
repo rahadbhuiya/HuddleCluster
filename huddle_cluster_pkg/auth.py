@@ -1,19 +1,5 @@
 """
-HuddleCluster — Cryptographic JWT Authentication & RBAC Middleware
-===================================================================
-v4.28.0
-
-Provides RFC 7519 compliant JSON Web Token (JWT) issuing, cryptographic
-verification (HMAC-SHA256 / HS256), token expiration, refresh rotation,
-and granular scope-based access control.
-
-Zero external dependencies: built with pure Python standard library
-(hmac, hashlib, base64, json, time). Works standalone on any system
-without requiring third-party C-extensions or pip packages.
-
-Author : Rahad Bhuiya
-Version: 4.28.0
-License: MIT
+JWT (HS256) authentication and scope-based RBAC middleware.
 """
 
 from __future__ import annotations
@@ -31,9 +17,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("HuddleCluster.Auth")
 
-
-
-# Exceptions
 
 class JWTAuthError(Exception):
     """Base error for JWT authentication and parsing failures."""
@@ -60,23 +43,19 @@ class JWTInvalidClaimsError(JWTAuthError):
     pass
 
 
-
-# Claims Data Model
-
-
 @dataclass
 class TokenClaims:
     """
     Decoded and validated claims payload of a JSON Web Token.
     """
-    sub:        str                       # Subject / user / service identity
-    role:       str = "viewer"            # Primary role name ("admin", "viewer", "operator")
-    scopes:     List[str] = field(default_factory=list)  # Explicit permission scopes
-    exp:        int = 0                   # Expiration timestamp (seconds since epoch)
-    iat:        int = 0                   # Issued-at timestamp
-    iss:        str = "huddle-cluster"    # Issuer identifier
-    token_type: str = "access"            # "access" or "refresh"
-    jti:        Optional[str] = None      # Unique token identifier
+    sub:        str
+    role:       str = "viewer"
+    scopes:     List[str] = field(default_factory=list)
+    exp:        int = 0
+    iat:        int = 0
+    iss:        str = "huddle-cluster"
+    token_type: str = "access"
+    jti:        Optional[str] = None
 
     def is_expired(self, clock_skew_sec: int = 0) -> bool:
         """Return True if current time exceeds token expiry timestamp."""
@@ -96,10 +75,6 @@ class TokenClaims:
         return d
 
 
-
-# Base64url Helpers (RFC 7515 / JWS)
-
-
 def _b64url_encode(data: bytes) -> str:
     """Encode bytes into unpadded Base64url string."""
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
@@ -111,10 +86,6 @@ def _b64url_decode(data: str) -> bytes:
     if rem > 0:
         data += "=" * (4 - rem)
     return base64.urlsafe_b64decode(data.encode("ascii"))
-
-
-
-# JWT Manager
 
 
 class JWTManager:
@@ -129,21 +100,12 @@ class JWTManager:
         self,
         secret_key: Optional[str] = None,
         issuer: str = "huddle-cluster",
-        access_token_expiry_sec: int = 3600,         # 1 hour
-        refresh_token_expiry_sec: int = 86400 * 7,    # 7 days
+        access_token_expiry_sec: int = 3600,
+        refresh_token_expiry_sec: int = 86400 * 7,
         clock_skew_sec: int = 5,
         default_role_scopes: Optional[Dict[str, List[str]]] = None,
     ) -> None:
-        """
-        Args:
-            secret_key:               HMAC signing key. If None, auto-generates
-                                      a cryptographically strong 32-byte secret.
-            issuer:                   Token issuer claim ('iss').
-            access_token_expiry_sec:  Access token lifetime in seconds.
-            refresh_token_expiry_sec: Refresh token lifetime in seconds.
-            clock_skew_sec:           Allowed leeway for clock skew in seconds.
-            default_role_scopes:      Mapping of role names to their scope lists.
-        """
+        """Args:"""
         self._secret = (
             secret_key.encode("utf-8")
             if secret_key
@@ -154,7 +116,6 @@ class JWTManager:
         self.refresh_expiry = refresh_token_expiry_sec
         self.clock_skew = clock_skew_sec
 
-        # Built-in role -> scope mapping
         self._role_scopes: Dict[str, Set[str]] = {
             "viewer": {
                 "status:read", "scheduler:read", "autoscaler:read",
@@ -180,7 +141,6 @@ class JWTManager:
                 self._role_scopes[r] = set(sc)
 
     
-    # Token Creation
     
 
     def create_access_token(
@@ -247,7 +207,6 @@ class JWTManager:
         now = int(time.time())
         exp = now + expires_in
 
-        # Resolve scopes from role if not explicitly specified
         resolved_scopes = set(scopes) if scopes else set()
         if not resolved_scopes and role in self._role_scopes:
             resolved_scopes = set(self._role_scopes[role])
@@ -277,7 +236,6 @@ class JWTManager:
         return f"{hdr_b64}.{payload_b64}.{sig_b64}"
 
     
-    # Token Verification & Decoding
     
 
     def decode_and_verify(
@@ -285,22 +243,13 @@ class JWTManager:
         token: str,
         expected_type: Optional[str] = "access",
     ) -> TokenClaims:
-        """
-        Verify cryptographic signature, check expiration, and return TokenClaims.
-
-        Raises:
-            JWTFormatError:            If token structure is invalid.
-            JWTInvalidSignatureError:  If cryptographic HMAC check fails.
-            JWTExpiredError:           If token timestamp is expired.
-            JWTInvalidClaimsError:     If token type or issuer is mismatched.
-        """
+        """Verify cryptographic signature, check expiration, and return TokenClaims."""
         parts = token.strip().split(".")
         if len(parts) != 3:
             raise JWTFormatError("JWT must contain exactly three dot-separated components")
 
         hdr_b64, payload_b64, sig_b64 = parts
 
-        # 1. Cryptographic HMAC-SHA256 signature check
         signing_input = f"{hdr_b64}.{payload_b64}".encode("ascii")
         expected_sig = hmac.new(self._secret, signing_input, hashlib.sha256).digest()
         try:
@@ -311,7 +260,6 @@ class JWTManager:
         if not hmac.compare_digest(expected_sig, actual_sig):
             raise JWTInvalidSignatureError("Cryptographic signature verification failed")
 
-        # 2. Decode header and payload
         try:
             hdr_bytes = _b64url_decode(hdr_b64)
             header = json.loads(hdr_bytes.decode("utf-8"))
@@ -327,7 +275,6 @@ class JWTManager:
         except Exception as e:
             raise JWTFormatError(f"Failed to parse JWT payload: {e}")
 
-        # 3. Expiration validation
         exp = payload.get("exp", 0)
         now = time.time()
         if (now - self.clock_skew) > exp:
@@ -335,14 +282,12 @@ class JWTManager:
                 f"Token expired at epoch {exp} (current time {int(now)})"
             )
 
-        # 4. Token type validation
         tok_type = payload.get("token_type", "access")
         if expected_type and tok_type != expected_type:
             raise JWTInvalidClaimsError(
                 f"Invalid token_type '{tok_type}', expected '{expected_type}'"
             )
 
-        # 5. Build TokenClaims
         return TokenClaims(
             sub=payload.get("sub", "anonymous"),
             role=payload.get("role", "viewer"),

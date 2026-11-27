@@ -1,26 +1,3 @@
-"""
-Tests for persistent state / JSON checkpoint (v1.4.0).
-
-Covers:
-  - save_state() writes valid JSON to the target path
-  - save_state() is atomic (uses .tmp then os.replace)
-  - save_state() raises ValueError when no path given
-  - save_state() creates parent directories automatically
-  - Saved JSON contains expected keys and server data
-  - load_state() restores temperature, metrics, histogram, rotation counters
-  - load_state() skips servers not in the cluster
-  - load_state() returns 0 and does not crash when file missing
-  - load_state() seeds EMA window with last 10 histogram samples
-  - load_state() raises ValueError when no path given
-  - Round-trip: save then load restores exact values
-  - start() auto-loads state when state_file configured
-  - stop() auto-saves state when state_file configured
-  - checkpoint thread saves periodically when checkpoint_interval_sec > 0
-  - Corrupt state file raises json.JSONDecodeError
-  - health_report() includes state_file and checkpoint_interval_sec
-  - Thread safety: concurrent save_state calls do not corrupt file
-"""
-
 import json
 import os
 import tempfile
@@ -243,14 +220,12 @@ class TestLoadState(unittest.TestCase):
         try:
             c2.load_state(self.state_path)
             sv = {sv.id: sv for sv in c2.all_servers()}[sid]
-            # EMA window should have up to 10 samples
             self.assertGreater(len(sv.metrics._latency_window), 0)
             self.assertLessEqual(len(sv.metrics._latency_window), 10)
         finally:
             c2.stop()
 
     def test_skips_missing_servers(self):
-        # Save state with s1 and s2, then load into cluster with only s1
         c1 = self._make_cluster()
         c1.save_state(self.state_path)
         c1.stop()
@@ -259,7 +234,7 @@ class TestLoadState(unittest.TestCase):
         c2.start()
         try:
             restored = c2.load_state(self.state_path)
-            self.assertEqual(restored, 1)  # only s1 restored
+            self.assertEqual(restored, 1)
         finally:
             c2.stop()
 
@@ -311,7 +286,6 @@ class TestRoundTrip(unittest.TestCase):
         for i in range(1, 21):
             c1.record_latency(servers["s1"], float(i))
 
-        # Set metrics AFTER record_latency so they are not overwritten by EMA
         servers["s1"].metrics.avg_response_ms = 30.0
         servers["s1"].metrics.error_rate      = 0.05
         servers["s2"].metrics.avg_response_ms = 120.0
@@ -329,8 +303,6 @@ class TestRoundTrip(unittest.TestCase):
             sv = {s.id: s for s in c2.all_servers()}
 
             self.assertEqual(restored, 2)
-            # avg_response_ms, error_rate, rotation_count, total_inner_time and
-            # histogram are stable -- the rotation loop does not overwrite them.
             self.assertAlmostEqual(sv["s1"].metrics.avg_response_ms, 30.0,  places=5)
             self.assertAlmostEqual(sv["s1"].metrics.error_rate,       0.05,  places=5)
             self.assertEqual(sv["s1"].rotation_count,  7)
@@ -353,8 +325,6 @@ class TestAutoLoadOnStart(unittest.TestCase):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_auto_load_restores_metrics(self):
-        # rotation_count is stable -- the rotation loop does not reset it,
-        # so it is safe to assert without race conditions against the EMA update.
         c1 = create_cluster([("s1", "127.0.0.1", 8001)])
         c1.start()
         c1.all_servers()[0].rotation_count          = 42
@@ -381,7 +351,7 @@ class TestAutoLoadOnStart(unittest.TestCase):
             state_file=missing,
         )
         try:
-            cluster.start()  # must not raise
+            cluster.start()
         finally:
             cluster.stop()
 
@@ -432,7 +402,7 @@ class TestCheckpointThread(unittest.TestCase):
             checkpoint_interval_sec=0.2,
         )
         cluster.start()
-        time.sleep(0.55)  # wait for at least 2 checkpoint cycles
+        time.sleep(0.55)
         cluster.stop()
 
         self.assertTrue(os.path.exists(self.state_path))
@@ -534,7 +504,6 @@ class TestThreadSafety(unittest.TestCase):
 
         self.assertEqual(errors, [], f"Errors during concurrent save: {errors}")
 
-        # Final file must be valid JSON
         with open(self.state_path) as f:
             data = json.load(f)
         self.assertIn("servers", data)

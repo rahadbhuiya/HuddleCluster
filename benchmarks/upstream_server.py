@@ -1,14 +1,4 @@
-"""
-upstream_server.py — Simulated upstream HTTP server
-=====================================================
-Run multiple instances on different ports to simulate
-a real server pool for HuddleCluster HTTP benchmarking.
-
-Usage:
-  python upstream_server.py --port 8001 --latency 15 --id s0
-  python upstream_server.py --port 8002 --latency 17 --id s1
-  ... etc
-"""
+"""upstream_server.py - Simulated upstream HTTP server"""
 
 import argparse
 import asyncio
@@ -43,11 +33,10 @@ args, _ = parser.parse_known_args()
 
 app = FastAPI()
 
-# Shared state
 state = {
     "requests":    0,
-    "is_slow":     False,   # SET via /admin/slow
-    "is_dead":     False,   # SET via /admin/kill
+    "is_slow":     False,
+    "is_dead":     False,
     "base_latency": args.latency,
 }
 
@@ -64,9 +53,6 @@ async def work():
         return {"error": "server dead"}
 
     if args.loss_pct > 0 and random.random() * 100 < args.loss_pct:
-        # Simulate a WAN packet-loss / retransmit-timeout style failure
-        # rather than a clean fast error — this is what actually hurts
-        # tail latency on lossy links.
         await asyncio.sleep(5.0)
         return {"error": "simulated packet loss (retransmit timeout)"}
 

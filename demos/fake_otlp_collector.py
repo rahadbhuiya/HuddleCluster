@@ -1,13 +1,4 @@
-"""
-A minimal fake OTLP/HTTP collector — just prints every log record it
-receives. Not a real collector (Jaeger/Tempo/etc. would parse and
-store these), but enough to SEE that HuddleCluster's observability
-export is actually sending real HTTP requests with real event data.
-
-Usage: python fake_otlp_collector.py
-Then run run_observability_demo.py in another terminal, pointed at
-this collector's port (4318, printed on start).
-"""
+"""A minimal fake OTLP/HTTP collector - just prints every log record it"""
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -35,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"{}")
 
     def log_message(self, *a):
-        pass   # silence default request logging, we print our own
+        pass
 
 
 if __name__ == "__main__":

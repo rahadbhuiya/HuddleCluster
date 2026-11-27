@@ -1,10 +1,3 @@
-"""
-Unit tests for HuddleCluster Proactive Synthetic Canary Prober (v4.18.0)
-=======================================================================
-Verifies active health probing for resting outer-ring nodes, thermal cooling,
-autonomous promotion to inner ring, error handling, and Prometheus telemetry.
-"""
-
 import http.server
 import threading
 import time
@@ -39,7 +32,6 @@ class MockHealthServer:
                 self.wfile.write(b'{"status": "ok"}')
 
             def log_message(self, *args):
-                # Suppress console logging during tests
                 pass
 
         self._server = http.server.HTTPServer((self.host, self.port), Handler)
@@ -69,7 +61,6 @@ class TestCanaryProber(unittest.TestCase):
         self.assertFalse(status["enabled"])
         self.assertIsNone(status["path"])
 
-        # Manual probe when disabled returns early
         res = cluster.canary_probe_now()
         self.assertFalse(res["enabled"])
         self.assertEqual(res["probed"], 0)
@@ -107,43 +98,35 @@ class TestCanaryProber(unittest.TestCase):
         s2 = Server(id="s2", host="127.0.0.1", port=self.mock_server.port)
         s3 = Server(id="s3", host="127.0.0.1", port=self.mock_server.port)
 
-        # Inner ring healthy servers
         cluster.add_server(s1, force_inner=True)
         cluster.add_server(s2, force_inner=True)
         cluster.record_latency(s1, 10.0)
         cluster.record_latency(s2, 10.0)
 
-        # Outer ring degraded server
         cluster.add_server(s3, force_inner=False)
         self.assertEqual(s3.position, Position.OUTER)
 
-        # Simulate s3 having high initial temperature and high latency
         for _ in range(5):
             s3.metrics.record_latency(350.0)
         s3.temperature = 0.85
 
         self.assertFalse(s3.is_cooled(cluster.cool_threshold))
 
-        # Run manual canary probe cycle against mock server (responds in ~1ms)
         probe_res = cluster.canary_probe_now()
         self.assertTrue(probe_res["enabled"])
         self.assertEqual(probe_res["probed"], 1)
 
-        # Multiple pings populate window with healthy latency, cooling s3 down
         for _ in range(3):
             cluster.canary_probe_now()
 
-        # Check that s3 has cooled below cool_threshold
         self.assertTrue(s3.is_cooled(cluster.cool_threshold))
 
-        # Perform rotation step: cooled outer node s3 should be promoted to inner ring
         rotated = cluster.rotate()
         self.assertTrue(rotated)
         self.assertEqual(s3.position, Position.INNER)
         self.assertIn(s3, cluster.inner_servers())
 
     def test_canary_prober_error_handling(self):
-        # Point to a dead/unused port
         dead_port = 59999
         cluster = HuddleCluster(
             canary_probe_path="/health",
@@ -176,13 +159,11 @@ class TestCanaryProber(unittest.TestCase):
         cluster.start(rotation_interval_sec=0.5)
         self.assertTrue(cluster._canary_probe_thread.is_alive())
 
-        # Wait briefly for background canary prober to fire at least once
         time.sleep(0.6)
 
         status = cluster.canary_probe_status()
         self.assertGreater(status["probes_total"], 0)
 
-        # Stop cluster and confirm thread terminates
         cluster.stop(timeout=2.0)
         self.assertFalse(cluster._canary_probe_thread.is_alive())
 
@@ -197,14 +178,12 @@ class TestCanaryProber(unittest.TestCase):
 
         cluster.canary_probe_now()
 
-        # Check health report
         report = cluster.health_report()
         self.assertIn("canary_prober", report)
         self.assertTrue(report["canary_prober"]["enabled"])
         self.assertEqual(report["canary_prober"]["path"], "/canary")
         self.assertGreater(report["canary_prober"]["probes_total"], 0)
 
-        # Check Prometheus metrics
         prom = cluster.prometheus_metrics()
         self.assertIn("huddle_canary_probes_total", prom)
         self.assertIn("huddle_canary_last_probe_ms", prom)

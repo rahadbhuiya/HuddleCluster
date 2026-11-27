@@ -1,41 +1,5 @@
 """
-HuddleCluster — Cluster Rate Limiter
-=======================================
-Per-node token-bucket rate limiter.  Each node in the cluster gets its own
-bucket with configurable capacity and refill rate.  When a node's bucket is
-empty the scheduler skips it and picks the next best eligible node instead,
-so burst traffic is naturally spread across the cluster rather than hammering
-a single node.
-
-Token bucket algorithm
-----------------------
-*  Capacity:    the maximum number of tokens a bucket can hold (= max burst).
-*  Refill rate: tokens added per second (continuous, not bursty).
-*  Consume:     each ``scheduler.pick()`` call consumes 1 token from the
-               chosen node.  If the bucket is empty, that node is excluded
-               from the current selection cycle.
-
-Buckets are created lazily on first use and reset automatically when a node
-deregisters.
-
-REST endpoints (mounted when ``rate_limiter=ClusterRateLimiter(...)``):
-
-    GET  /v1/ratelimits                    → all node bucket states
-    GET  /v1/ratelimits/<node_id>          → single node bucket state
-    POST /v1/ratelimits/<node_id>/reset    → refill a node's bucket to capacity
-
-Integration with ClusterScheduler::
-
-    limiter   = ClusterRateLimiter(capacity=100, refill_rate=50)
-    scheduler = ClusterScheduler(rate_limiter=limiter)
-
-    # During pick(), rate-limited nodes are excluded from the eligible pool.
-    # The scheduler tries successively lower-scoring nodes until it finds one
-    # with tokens available, or returns None if all eligible nodes are empty.
-
-Author : Rahad Bhuiya
-Version: 4.1.0
-License: MIT
+Per-node token-bucket rate limiter with scheduler exclusion on exhaustion.
 """
 
 from __future__ import annotations
@@ -48,20 +12,16 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 
-
-# TokenBucket
-
-
 class TokenBucket:
     """Thread-safe token bucket for a single node."""
 
     def __init__(self, capacity: float, refill_rate: float) -> None:
         self.capacity     = capacity
         self.refill_rate  = refill_rate
-        self._tokens      = capacity          # start full
+        self._tokens      = capacity
         self._last_refill = time.monotonic()
         self._lock        = threading.Lock()
-        self._consumed    = 0                 # lifetime consume count
+        self._consumed    = 0
 
     def consume(self, tokens: float = 1.0) -> bool:
         """
@@ -96,7 +56,6 @@ class TokenBucket:
             }
 
     
-    # Internal
     
 
     def _refill(self) -> None:
@@ -110,43 +69,8 @@ class TokenBucket:
         self._last_refill = now
 
 
-
-# ClusterRateLimiter
-
-
 class ClusterRateLimiter:
-    """
-    Per-node token-bucket rate limiter for HuddleCluster.
-
-    Attach to a MasterNode and pass to ClusterScheduler::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_rate_limiter import ClusterRateLimiter
-        from huddle_cluster_pkg.cluster_scheduler    import ClusterScheduler
-
-        limiter   = ClusterRateLimiter(
-            capacity=100,        # max burst per node
-            refill_rate=50.0,    # tokens added per second
-            on_rate_limited=lambda nid: print(f"{nid} rate-limited"),
-        )
-        scheduler = ClusterScheduler(rate_limiter=limiter)
-        master    = MasterNode(
-            port=7070,
-            scheduler=scheduler,
-            rate_limiter=limiter,
-        )
-        master.start()
-
-    The rate limiter creates one bucket per node, lazily, on first use.
-    Buckets for nodes that have left the cluster are removed automatically
-    on the next REST summary call.
-
-    REST::
-
-        GET  /v1/ratelimits                  → all node bucket states
-        GET  /v1/ratelimits/<node_id>        → single node
-        POST /v1/ratelimits/<node_id>/reset  → refill to capacity
-    """
+    """Per-node token-bucket rate limiter for HuddleCluster."""
 
     def __init__(
         self,
@@ -154,14 +78,7 @@ class ClusterRateLimiter:
         refill_rate: float = 50.0,
         on_rate_limited: Optional[Any] = None,
     ) -> None:
-        """
-        Args:
-            capacity:        Maximum tokens per node (burst ceiling).
-            refill_rate:     Tokens added per second (sustain throughput).
-            on_rate_limited: Optional callback(node_id) fired the first
-                             time a node's bucket empties in a given
-                             selection cycle.
-        """
+        """Args:"""
         if capacity <= 0:
             raise ValueError("capacity must be > 0")
         if refill_rate <= 0:
@@ -176,7 +93,6 @@ class ClusterRateLimiter:
         self._master:  Optional[Any] = None
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any) -> None:
@@ -188,10 +104,9 @@ class ClusterRateLimiter:
         )
 
     def stop(self) -> None:
-        pass   # no background threads to stop
+        pass
 
     
-    # Core API
     
 
     def consume(self, node_id: str, tokens: float = 1.0) -> bool:
@@ -259,7 +174,6 @@ class ClusterRateLimiter:
         }
 
     
-    # Internal
     
 
     def _get_or_create(self, node_id: str) -> TokenBucket:

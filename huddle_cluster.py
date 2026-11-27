@@ -1,104 +1,5 @@
 """
-HuddleCluster — Penguin-inspired Self-Organizing Server Load Balancer
-======================================================================
-Inspired by how emperor penguins rotate in a huddle to share warmth,
-this DSA ensures fair, self-regulating load distribution across servers.
-
-Inner Ring  → Active servers handling requests (warm)
-Outer Ring  → Resting servers recovering from load (cold)
-
-Rotation Rules:
-  - Overheated inner server  → self-evicts to outer ring
-  - Coolest outer server     → automatically moves to inner ring
-  - Guarantees fairness over time (every server gets rest)
-  - No central coordinator needed — threshold-driven, self-organizing
-
-Author : Rahad Bhuiya (inspired by Penguin Biology)
-Version: 4.29.0
-License: MIT
-
-Changelog v1.4.0
------------------
-  NEW  Persistent state -- state_file and checkpoint_interval_sec parameters.
-       Cluster temperature state is saved to JSON and restored on restart,
-       preventing cold-start degradation after rolling restarts.
-  NEW  Webhook alerting -- alert_webhooks, alert_on, alert_headers,
-       alert_timeout_sec. POST JSON payloads to any HTTP endpoint on
-       eviction, promotion, or health-state change events.
-  NEW  Built-in HTTP health checker -- health_check_path,
-       health_check_interval_sec, health_check_timeout_sec,
-       health_check_failures. Probes upstream servers directly; failed
-       servers are evicted without needing an external health check loop.
-  NEW  WebSocket connection draining -- ws_drain_timeout_sec,
-       ws_connection(), ws_open(), ws_close(). Gracefully waits for
-       active WebSocket connections to finish before evicting a server.
-  NEW  huddle_cluster_pkg -- optional extension package:
-       backends_redis.py   Redis shared-state backend (multi-node restarts)
-       grpc_cluster.py     Thermal-aware gRPC channel routing
-       discovery_k8s.py    Kubernetes pod auto-discovery via Watch API
-  FIX  ConnectionAbortedError (WinError 10053) now caught in the
-       dashboard SSE stream and admin HTTP handler so Windows clients
-       that disconnect no longer print tracebacks to the console.
-
-Changelog v1.3.3
------------------
-  NEW  Server.tags -- arbitrary key-value metadata on server objects.
-       Tags appear in health_report(), prometheus_metrics() labels,
-       and Server.__repr__(). Pass via Server(tags={...}) or as 5th
-       tuple element in create_cluster().
-  NEW  on_eviction callback -- dedicated callback fired on every eviction
-       (separate from on_rotation which fires on all rotations).
-  NEW  Throughput metrics -- requests_total counter and requests_per_second
-       gauge in health_report() and prometheus_metrics().
-  NEW  batch_record_latency() -- feed multiple (server, ms) pairs at once.
-  NEW  request_timeout_ms -- configurable dead-server timeout threshold.
-  NEW  Graceful shutdown -- drain_timeout_sec in stop().
-  NEW  Circuit breaker -- circuit_breaker_threshold parameter.
-
-Changelog v1.3.0
------------------
-  NEW  Absolute latency floor (absolute_latency_floor_ms) -- evict servers
-       exceeding this absolute latency regardless of relative anomaly score.
-       Guards against majority degradation where median rises above acceptable.
-  NEW  Cold start protection (cold_start_sec) -- new servers warm up in outer
-       ring for configurable period before inner-ring promotion.
-  NEW  Weighted server capacity (weight on Server) -- servers with higher
-       weight tolerate more load before eviction. weight=2.0 needs 2x heat.
-  NEW  Adaptive thresholds (adaptive_thresholds=True) -- heat/cool thresholds
-       auto-adjust based on cluster P95 latency history.
-  NEW  Prometheus exporter -- prometheus_metrics() returns /metrics text.
-  NEW  Gossip protocol (GossipAgent) -- UDP multicast temperature sharing
-       for distributed multi-node deployments.
-
-Changelog v1.2.0
------------------
-  FIX  Relative latency anomaly scoring — temperature now uses
-       (server_avg / cluster_avg) ratio instead of (ms / 5000).
-       A 5x slower server now scores anomaly=1.0 regardless of baseline.
-       Previously 60ms/5000=0.0018 — never triggered eviction.
-  FIX  Fairness score now measures inner-ring servers only.
-       Outer ring intentionally rests — comparing them made score always bad.
-  NEW  ServerMetrics.update_latency_anomaly(cluster_avg_ms)
-  NEW  ServerMetrics.latency_anomaly_score field
-  IMPROVED  record_latency() now computes cluster-wide avg and updates
-            all anomaly scores for accurate relative comparison.
-
-Changelog v1.1.0
------------------
-  NEW  record_latency()     — real-time latency feedback loop so the cluster
-                               detects slow servers automatically without an
-                               external metrics_updater. Fixes the core gap
-                               identified in benchmark testing.
-  NEW  get_server_context() — context manager that auto-records latency after
-                               each request; zero-boilerplate integration.
-  NEW  ServerMetrics.window_avg_ms — rolling 50-sample window for stable EMA.
-  FIX  Temperature formula now blends latency from record_latency() so a
-       server that becomes slow is evicted within 1–2 rotation cycles.
-  FIX  Benchmark showed HuddleCluster performed worse on slow-server scenario
-       because temperature never updated without explicit metrics_updater.
-       record_latency() closes this gap.
-  IMPROVED  health_report() now includes per-server p95 latency.
-  IMPROVED  EMA_ALPHA tunable per-instance via constructor kwarg.
+HuddleCluster standalone single-instance load balancer.
 """
 
 from __future__ import annotations
@@ -125,12 +26,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Generator, Optional
 
-#  Version 
 __version__ = "4.29.0"
-__author__  = "Rahad Bhuiya"
-__license__ = "MIT"
+__author__ = "Rahad Bhuiya"
+__license__ = "AGPL-3.0-or-later"
 
-#  Logging Setup 
 
 logging.basicConfig(
     level=logging.INFO,
@@ -140,63 +39,43 @@ logging.basicConfig(
 log = logging.getLogger("huddle")
 
 
-#  Enums & Data Classes 
-
-
 class Position(Enum):
-    INNER    = "inner"     # Active -- taking requests
-    OUTER    = "outer"     # Resting -- cooling down
-    DRAINING = "draining"  # Finishing open connections, not taking new requests
+    INNER    = "inner"
+    OUTER    = "outer"
+    DRAINING = "draining"
 
 
 class EvictionReason(Enum):
     OVERHEATED       = "overheated"
     MANUAL           = "manual"
     HEALTH_FAIL      = "health_fail"
-    ABSOLUTE_LATENCY = "absolute_latency"   # v1.3.0: exceeded floor threshold
+    ABSOLUTE_LATENCY = "absolute_latency"
 
 
 @dataclass
 class ServerMetrics:
-    """
-    Live metrics snapshot for a server.
-
-    Two ways to populate:
-      1. External updater  -- set fields directly via your metrics_updater callback.
-      2. Auto-feedback     -- call cluster.record_latency(server, ms) after each
-                             request; avg_response_ms is updated automatically.
-
-    Latency tracking uses two separate windows:
-      _latency_window    -- 10-sample rolling window for EMA temperature scoring.
-                            Small so the cluster reacts quickly to degradation.
-      _histogram_window  -- 1000-sample rolling window for accurate percentiles
-                            (P50/P75/P90/P95/P99/P999). Large enough for P999 to
-                            be meaningful once the server has served enough traffic.
-    """
-    cpu_usage:             float = 0.0   # 0.0-1.0
-    memory_usage:          float = 0.0   # 0.0-1.0
+    """Live metrics snapshot for a server."""
+    cpu_usage:             float = 0.0
+    memory_usage:          float = 0.0
     active_connections:    int   = 0
-    avg_response_ms:       float = 0.0   # set externally or via record_latency()
-    error_rate:            float = 0.0   # 0.0-1.0 (errors / total_requests)
-    is_healthy:            bool  = True  # False = immediately evict
-    latency_anomaly_score: float = 0.0   # v1.2.0: relative slowness vs cluster avg
+    avg_response_ms:       float = 0.0
+    error_rate:            float = 0.0
+    is_healthy:            bool  = True
+    latency_anomaly_score: float = 0.0
 
-    # 10-sample window for EMA temperature scoring -- internal use
     _latency_window: deque = field(
         default_factory=lambda: deque(maxlen=10), repr=False
     )
 
-    # 1000-sample window for accurate percentile calculations -- internal use
     _histogram_window: deque = field(
         default_factory=lambda: deque(maxlen=1000), repr=False
     )
 
-    # v4.20.0: LLM & AI inference token/streaming metrics
     total_tokens_processed: int   = 0
     prompt_tokens:          int   = 0
     completion_tokens:      int   = 0
-    avg_ttft_ms:            float = 0.0   # Time-To-First-Token rolling average
-    avg_itl_ms:             float = 0.0   # Inter-Token-Latency rolling average
+    avg_ttft_ms:            float = 0.0
+    avg_itl_ms:             float = 0.0
     _ttft_window: deque = field(
         default_factory=lambda: deque(maxlen=100), repr=False
     )
@@ -205,15 +84,7 @@ class ServerMetrics:
     )
 
     def record_latency(self, ms: float) -> None:
-        """
-        Push one latency sample into both the EMA window and the histogram window.
-
-        Called by HuddleCluster.record_latency() after every request.
-        You generally do not call this directly.
-
-        Args:
-            ms: Observed round-trip time in milliseconds.
-        """
+        """Push one latency sample into both the EMA window and the histogram window."""
         self._latency_window.append(ms)
         self._histogram_window.append(ms)
         if self._latency_window:
@@ -247,21 +118,7 @@ class ServerMetrics:
         return w[idx]
 
     def update_latency_anomaly(self, cluster_avg_ms: float) -> None:
-        """
-        v1.2.0 -- Relative latency anomaly score.
-
-        Computes how much slower THIS server is vs the cluster average.
-        Uses ratio-based scoring so slow servers are detected regardless
-        of the absolute baseline latency.
-
-        Formula: clamp((self_avg / cluster_avg - 1.0) / 2.0, 0, 1)
-
-        Examples (cluster_avg = 12 ms):
-          self = 12 ms  ->  ratio 1.0x  ->  anomaly 0.00  (normal)
-          self = 24 ms  ->  ratio 2.0x  ->  anomaly 0.50  (warm)
-          self = 36 ms  ->  ratio 3.0x  ->  anomaly 1.00  (hot, clamped)
-          self = 60 ms  ->  ratio 5.0x  ->  anomaly 1.00  (clamped)
-        """
+        """v1.2.0 -- Relative latency anomaly score."""
         if cluster_avg_ms <= 0 or self.avg_response_ms <= 0:
             self.latency_anomaly_score = 0.0
             return
@@ -269,19 +126,10 @@ class ServerMetrics:
         self.latency_anomaly_score = max(0.0, min(1.0, (ratio - 1.0) / 2.0))
 
     
-    # Percentile methods -- all use the 1000-sample histogram window.
     
 
     def _percentile(self, p: float) -> float:
-        """
-        Compute the p-th percentile (0-100) using linear interpolation.
-
-        Matches the behaviour of numpy.percentile(data, p, method='linear').
-        Returns 0.0 when the histogram window has no samples yet.
-
-        Args:
-            p: Percentile to compute, in the range [0, 100].
-        """
+        """Compute the p-th percentile (0-100) using linear interpolation."""
         w = sorted(self._histogram_window)
         n = len(w)
         if n == 0:
@@ -324,37 +172,11 @@ class ServerMetrics:
         return self._percentile(99)
 
     def p999_latency(self) -> float:
-        """
-        99.9th-percentile latency from the 1000-sample histogram window.
-
-        Meaningful once the server has received at least 1000 requests
-        (i.e. the histogram window is full). With fewer samples the result
-        is a conservative approximation biased toward the maximum observed
-        latency.
-        """
+        """99.9th-percentile latency from the 1000-sample histogram window."""
         return self._percentile(99.9)
 
     def latency_histogram(self) -> dict:
-        """
-        Full latency percentile snapshot as a dict.
-
-        Returns:
-            Dict with keys: sample_count, p50_ms, p75_ms, p90_ms,
-            p95_ms, p99_ms, p999_ms. All latency values in milliseconds,
-            rounded to 3 decimal places.
-
-        Example::
-
-            {
-                "sample_count": 487,
-                "p50_ms": 12.451,
-                "p75_ms": 18.302,
-                "p90_ms": 24.100,
-                "p95_ms": 29.870,
-                "p99_ms": 48.210,
-                "p999_ms": 97.650,
-            }
-        """
+        """Full latency percentile snapshot as a dict."""
         return {
             "sample_count": len(self._histogram_window),
             "p50_ms":        round(self.p50_latency(),  3),
@@ -370,29 +192,14 @@ class ServerMetrics:
 class RotationEvent:
     timestamp:   float
     server_id:   str
-    direction:   str          # "inner->outer" or "outer->inner"
+    direction:   str
     reason:      str
     temperature: float
 
 
 @dataclass
 class AlertEvent:
-    """
-    A structured alert fired when a notable cluster event occurs.
-
-    Delivered asynchronously to each configured webhook URL as a JSON
-    HTTP POST.  A bounded history of recent alerts is also kept in memory
-    and exposed via alert_history() and health_report().
-
-    Attributes:
-        event:      Short event name.  One of:
-                    "eviction", "promotion", "degraded",
-                    "circuit_breaker", "retry_exhausted".
-        level:      Severity string -- "INFO", "WARNING", or "CRITICAL".
-        timestamp:  Unix timestamp (time.time()) when the event occurred.
-        server_id:  ID of the affected server, or None for cluster events.
-        data:       Event-specific dict with additional context.
-    """
+    """A structured alert fired when a notable cluster event occurs."""
     event:     str
     level:     str
     timestamp: float
@@ -410,26 +217,8 @@ class AlertEvent:
         }
 
 
-#  Exceptions 
-
-
 class RetryExhaustedError(Exception):
-    """
-    Raised by request_with_retry() when every attempt fails.
-
-    Attributes:
-        last_error:        Exception from the final attempt.
-        attempts:          Total number of attempts made (1 + retries).
-        tried_server_ids:  IDs of all servers that were tried, in order.
-
-    Example::
-
-        try:
-            result = cluster.request_with_retry(fn, max_retries=2)
-        except RetryExhaustedError as e:
-            print(f"Failed after {e.attempts} attempts: {e.last_error}")
-            print(f"Tried servers: {e.tried_server_ids}")
-    """
+    """Raised by request_with_retry() when every attempt fails."""
 
     def __init__(
         self,
@@ -449,20 +238,7 @@ class RetryExhaustedError(Exception):
 
 @dataclass
 class TrafficRamp:
-    """
-    Tracks a gradual traffic-weight transition for one server.
-
-    Used by start_traffic_ramp() to implement canary and rolling deploys.
-    The routing weight interpolates linearly from start_weight to
-    target_weight over ramp_sec seconds.
-
-    Attributes:
-        server_id:    ID of the server being ramped.
-        start_weight: Initial routing weight (fraction of normal traffic).
-        target_weight: Final routing weight once ramp completes.
-        ramp_sec:     Duration of the ramp in seconds.
-        start_time:   Monotonic timestamp when the ramp began.
-    """
+    """Tracks a gradual traffic-weight transition for one server."""
     server_id:    str
     start_weight: float
     target_weight: float
@@ -502,36 +278,15 @@ class TrafficRamp:
         }
 
 
-#  Server 
-
-
 class Server:
-    """
-    Represents one server node inside the HuddleCluster.
+    """Represents one server node inside the HuddleCluster."""
 
-    Temperature is a composite score (0.0–1.0):
-      higher = more loaded = hotter = should rest in outer ring.
-
-    FIX (Oscillation): Temperature uses Exponential Moving Average (EMA)
-    so a single spike doesn't immediately trigger eviction.
-
-    NEW v1.1.0: avg_response_ms now contributes via record_latency() feedback
-    so slow servers self-evict without needing an external metrics_updater.
-    """
-
-    # Weight coefficients for temperature calculation
-    # v1.2.0: latency_anomaly_score is the primary eviction signal (0.70).
-    # Formula: raw = W_CPU*cpu + W_MEM*mem + W_CONN*conn + W_RESP*anomaly + W_ERR*err
-    # With anomaly=1.0 (server 3x+ slower than cluster): raw=0.70 -> EMA -> eviction.
-    # CPU/mem weights kept small — often unavailable in cloud/container envs.
     _W_CPU  = 0.10
     _W_MEM  = 0.05
     _W_CONN = 0.10
-    _W_RESP = 0.70   # latency_anomaly_score — relative slowness vs cluster avg
+    _W_RESP = 0.70
     _W_ERR  = 0.05
 
-    # EMA smoothing factor — higher = more reactive, lower = more stable
-    # Can be overridden per-instance via HuddleCluster(ema_alpha=...)
     _EMA_ALPHA = 0.25
 
     def __init__(
@@ -542,22 +297,14 @@ class Server:
         weight: float = 1.0,
         tags:   Optional[dict] = None,
     ):
-        """
-        weight (v1.3.0): capacity multiplier. A server with weight=2.0 needs
-        to reach 2x the base heat_threshold before eviction. Use for larger
-        instances that can handle proportionally more load.
-
-        tags (v1.3.3): arbitrary key-value metadata attached to this server.
-        Tags appear in health_report() and prometheus_metrics() labels.
-        Example: tags={"region": "us-east", "tier": "primary", "az": "1a"}
-        """
+        """weight: capacity multiplier. A server with weight=2.0 needs to reach 2x the base heat_threshold before eviction. Use for larger instances that can handle proportionally more load."""
         if weight <= 0:
             raise ValueError("weight must be > 0")
         self.id     = id
         self.host   = host
         self.port   = port
         self.weight = weight
-        self.tags   = tags or {}   # v1.3.3: arbitrary metadata
+        self.tags   = tags or {}
 
         self.metrics:     ServerMetrics = ServerMetrics()
         self.position:    Position      = Position.OUTER
@@ -569,57 +316,21 @@ class Server:
         self.rotation_count:   int   = 0
 
         self._consecutive_evictions: int   = 0
-        self._cold_until:            float = 0.0   # v1.3.0: cold-start timestamp
+        self._cold_until:            float = 0.0
         self._lock = threading.Lock()
 
     def is_cold_start(self) -> bool:
-        """
-        True if the server is still in its cold-start protection period.
-
-        During cold start, the server stays in the outer ring regardless of
-        its temperature, preventing traffic spikes on fresh instances that
-        have not yet warmed JIT compilers or application caches.
-
-        Returns False once cold_start_sec seconds have elapsed since add_server().
-        """
+        """True if the server is still in its cold-start protection period."""
         return time.monotonic() < self._cold_until
 
     def effective_heat_threshold(self, base_threshold: float) -> float:
-        """
-        Compute the eviction threshold adjusted for this server's weight.
-
-        A server with weight=2.0 can handle proportionally more load before
-        eviction: effective_threshold = min(1.0, base_threshold * weight).
-
-        Examples:
-            weight=1.0, base=0.55 -> threshold=0.55 (default)
-            weight=2.0, base=0.55 -> threshold=1.10 -> clamped to 1.0 (never evicted by temp)
-            weight=0.5, base=0.55 -> threshold=0.275 (evicts sooner)
-
-        Args:
-            base_threshold: The cluster-level heat_threshold setting.
-
-        Returns:
-            Effective eviction temperature for this server, in [0, 1].
-        """
+        """Compute the eviction threshold adjusted for this server's weight."""
         return min(1.0, base_threshold * self.weight)
 
-    #  Temperature 
 
     def update_temperature(self) -> float:
-        """
-        Recalculate temperature using EMA.
-
-        FIX (Oscillation/Flapping):
-          Raw score is smoothed through EMA so transient spikes
-          don't cause immediate eviction → re-entry loops.
-
-        NEW v1.1.0: avg_response_ms is now populated by record_latency()
-          so this formula reacts to real observed latency automatically.
-        """
+        """Recalculate temperature using EMA."""
         m = self.metrics
-        # Use relative anomaly score if available (set by record_latency),
-        # otherwise fall back to absolute ms score for external metrics_updater compat.
         latency_score = (
             m.latency_anomaly_score
             if m.latency_anomaly_score > 0
@@ -632,7 +343,7 @@ class Server:
             latency_score                              * self._W_RESP +
             m.error_rate                               * self._W_ERR
         )
-        raw = max(0.0, min(1.0, raw))  # clamp to [0, 1]
+        raw = max(0.0, min(1.0, raw))
 
         with self._lock:
             self.temperature = (
@@ -647,7 +358,6 @@ class Server:
     def is_cooled(self, cooldown_threshold: float) -> bool:
         return self.temperature <= cooldown_threshold
 
-    #  Heap ordering (min-heap by temperature in outer ring) 
 
     def __lt__(self, other: "Server") -> bool:
         return self.temperature < other.temperature
@@ -666,54 +376,19 @@ class Server:
         )
 
 
-#  HuddleCluster 
-
-
 class HuddleCluster:
-    """
-    Penguin-inspired self-organizing server cluster.
+    """Penguin-inspired self-organizing server cluster."""
 
-    ┌──────────────────────────────────────────────────────────┐
-    │                     HuddleCluster                        │
-    │                                                          │
-    │   ┌─ Inner Ring ──────────────────────────────────────┐  │
-    │   │  [S1] ──► [S2] ──► [S3]  (circular, round-robin)  │  │
-    │   │           ↑                    │                  │  │
-    │   │      cooled, enters       overheated, exits       │  │
-    │   └───────────────────────────────│───────────────────┘  │
-    │                                   ▼                      │
-    │   ┌─ Outer Ring (min-heap by temp) ───────────────────┐  │
-    │   │  [S4 temp=0.1] [S5 temp=0.2]  (resting/cooling)   │  │
-    │   └───────────────────────────────────────────────────┘  │
-    └──────────────────────────────────────────────────────────┘
-
-    Key Fixes Applied
-    -----------------
-    1. Thundering Herd   → max evictions per cycle capped at 1/3 of inner ring
-    2. Oscillation       → EMA smoothing on temperature (in Server class)
-    3. Flapping          → hysteresis gap + minimum outer dwell time
-    4. Lock Contention   → RLock with fine-grained critical sections
-    5. Metrics Staleness → EMA already handles this
-    6. Memory Leak       → rotation log bounded + circular buffer
-    7. Empty Inner Ring  → emergency fallback server selection
-    8. Back-off          → exponential back-off for repeat evictions
-    9. Blind Temperature → NEW: record_latency() feedback loop so cluster
-                           detects slow servers without external metrics_updater
-    """
-
-    # Default tuning constants
-    DEFAULT_HEAT_THRESHOLD    = 0.55   # Above this → evict to outer
-    DEFAULT_COOL_THRESHOLD    = 0.30   # Below this → pull to inner
-    # Gap between thresholds is intentional — prevents flapping
-    # Do NOT set cool_threshold close to heat_threshold
+    DEFAULT_HEAT_THRESHOLD    = 0.55
+    DEFAULT_COOL_THRESHOLD    = 0.30
 
     DEFAULT_MIN_INNER         = 2
     DEFAULT_MAX_INNER         = 5
-    DEFAULT_ROTATION_COOLDOWN = 5.0    # Seconds between rotations for one server
-    DEFAULT_MIN_OUTER_DWELL   = 10.0   # Minimum seconds in outer before re-entry
-    DEFAULT_ROTATION_INTERVAL = 1.0    # Background thread interval (seconds)
-    DEFAULT_EMA_ALPHA         = 0.60   # v1.2.0: raised for faster convergence
-    MAX_ROTATION_LOG          = 1_000  # Circular buffer size
+    DEFAULT_ROTATION_COOLDOWN = 5.0
+    DEFAULT_MIN_OUTER_DWELL   = 10.0
+    DEFAULT_ROTATION_INTERVAL = 1.0
+    DEFAULT_EMA_ALPHA         = 0.60
+    MAX_ROTATION_LOG          = 1_000
 
     def __init__(
         self,
@@ -724,7 +399,6 @@ class HuddleCluster:
         rotation_cooldown_sec:     float    = DEFAULT_ROTATION_COOLDOWN,
         min_outer_dwell_sec:       float    = DEFAULT_MIN_OUTER_DWELL,
         ema_alpha:                 float    = DEFAULT_EMA_ALPHA,
-        # v1.3.0 parameters
         absolute_latency_floor_ms: Optional[float] = None,
         cold_start_sec:            float    = 0.0,
         adaptive_thresholds:       bool     = False,
@@ -734,51 +408,40 @@ class HuddleCluster:
         metrics_updater:           Optional[Callable[[Server], None]] = None,
         on_rotation:               Optional[Callable[[RotationEvent], None]] = None,
         on_eviction:               Optional[Callable[["Server", "EvictionReason"], None]] = None,
-        # v1.4.0 parameters
         state_file:                Optional[str]   = None,
         checkpoint_interval_sec:   float           = 0.0,
-        # v1.4.0 alerting parameters
         alert_webhooks:            Optional[list]  = None,
         alert_on:                  Optional[set]   = None,
         alert_headers:             Optional[dict]  = None,
         alert_timeout_sec:         float           = 5.0,
-        # v1.4.0 connection draining
         ws_drain_timeout_sec:      float           = 0.0,
-        # v1.4.0 built-in HTTP health checker
         health_check_path:         Optional[str]   = None,
         health_check_interval_sec: float           = 10.0,
         health_check_timeout_sec:  float           = 3.0,
         health_check_failures:     int             = 2,
-        # v4.18.0 built-in synthetic canary prober for outer-ring resting nodes
         canary_probe_path:            Optional[str]   = None,
         canary_probe_interval_sec:    float           = 3.0,
         canary_probe_timeout_sec:     float           = 2.0,
         canary_probe_pings_per_cycle: int             = 3,
-        # v4.19.0 adaptive request hedging & speculative execution
         hedging_enabled:              bool            = False,
         hedging_delay_percentile:     float           = 95.0,
         hedging_delay_floor_ms:       float           = 25.0,
         hedging_budget_ratio:         float           = 0.05,
         hedging_max_workers:          int             = 16,
-        # v4.20.0 AI/LLM token-aware thermal routing & streaming
         llm_routing_enabled:          bool            = False,
         llm_token_cost_multiplier:    float           = 0.0005,
         llm_ttft_hedging_delay_ms:    Optional[float] = None,
-        # v4.21.0 Linux eBPF/XDP zero-copy data plane
         ebpf_enabled:                 bool            = False,
         ebpf_interface:               str             = "eth0",
-        # v4.22.0 Autonomous Thermal Auto-Remediation & Self-Healing
         auto_remediation_enabled:     bool            = False,
         remediation_policies:         Optional[list]  = None,
         remediation_max_retries_per_hour: int         = 3,
         remediation_drain_period_s:   float           = 3.0,
-        # v4.23.0 Real-time Hardware Sensor Integration (CPU/GPU NVML)
         hardware_sensors_enabled:     bool            = False,
         hardware_sensor_weight:       float           = 0.35,
         hardware_cpu_throttle_c:      float           = 85.0,
         hardware_gpu_throttle_c:      float           = 82.0,
     ):
-        #  Validation 
         if cool_threshold >= heat_threshold:
             raise ValueError(
                 f"cool_threshold ({cool_threshold}) must be "
@@ -806,9 +469,8 @@ class HuddleCluster:
         self.circuit_breaker_threshold = circuit_breaker_threshold
         self._metrics_updater          = metrics_updater
         self._on_rotation              = on_rotation
-        self._on_eviction              = on_eviction   # v1.3.3
+        self._on_eviction              = on_eviction
 
-        # Adaptive thresholds controller (v1.3.0)
         self._adaptive: Optional[AdaptiveThresholdController] = (
             AdaptiveThresholdController(
                 base_heat=heat_threshold,
@@ -816,75 +478,46 @@ class HuddleCluster:
             ) if adaptive_thresholds else None
         )
 
-        # P95 tracking window for adaptive thresholds + Prometheus
         self._p95_window: deque = deque(maxlen=100)
 
-        # v1.3.3: throughput tracking
         self._request_count: int   = 0
         self._window_start:  float = time.monotonic()
-        self._rps_window:    deque = deque(maxlen=60)  # 60 seconds of RPS samples
+        self._rps_window:    deque = deque(maxlen=60)
 
-        # v1.4.0: sticky sessions -- maps affinity_key -> server_id
-        # Entries are evicted automatically when the mapped server leaves the inner ring.
         self._affinity_map: dict = {}
 
-        # v1.4.0: retry statistics -- monotonically increasing counters
         self._retry_stats: dict = {
             "total_retries":       0,
             "successful_retries":  0,
             "exhausted_retries":   0,
         }
 
-        # v1.4.0: persistent state
         self._state_file:           Optional[str]             = state_file
         self._checkpoint_interval:  float                     = checkpoint_interval_sec
         self._checkpoint_thread:    Optional[threading.Thread] = None
-        # Per-instance lock so concurrent save_state() calls are serialised.
-        # On Windows, os.replace() raises WinError 5 if two threads try to
-        # rename different .tmp files onto the same target simultaneously.
         self._state_write_lock: threading.Lock = threading.Lock()
 
-        # v1.4.0: alerting / webhooks
-        # Default: alert on eviction, degraded cluster, circuit breaker trips.
-        # Promotion ("INFO") is excluded by default -- too noisy for most setups.
         _default_alert_on = {"eviction", "degraded", "circuit_breaker", "retry_exhausted"}
         self._alert_webhooks: list  = list(alert_webhooks or [])
         self._alert_on:       set   = set(alert_on) if alert_on is not None else _default_alert_on
         self._alert_headers:  dict  = dict(alert_headers or {})
         self._alert_timeout:  float = alert_timeout_sec
-        # Bounded queue so a slow/down webhook never blocks routing threads
         self._alert_queue:    _queue.Queue = _queue.Queue(maxsize=1000)
         self._alert_thread:   Optional[threading.Thread] = None
-        # Bounded history of the last 100 fired alerts (regardless of delivery)
         self._alert_history:  deque = deque(maxlen=100)
 
-        # v1.4.0: WebSocket / long-connection draining
-        # Maps server_id -> (server, drain_start_monotonic, eviction_reason)
-        # Draining servers are removed from the inner ring but not yet in the
-        # outer ring -- they are finishing their open connections.
         self._ws_drain_timeout:  float = ws_drain_timeout_sec
         self._draining_servers:  dict  = {}
 
-        # v1.4.0: canary / rolling deploy traffic ramps
-        # Maps server_id -> TrafficRamp for servers currently being ramped up.
-        # When any ramp is active, get_server() switches from plain round-robin
-        # to smooth weighted random selection so canaries receive less traffic.
         self._ramps: dict = {}
 
-        # v1.4.0: built-in HTTP health checker
-        # Periodically GETs health_check_path on each server.
-        # After health_check_failures consecutive non-2xx or timeout responses,
-        # the server's is_healthy is set to False so the circuit breaker evicts it.
-        # On recovery (2xx response after failure), is_healthy is restored to True.
         self._health_check_path:     Optional[str]             = health_check_path
         self._health_check_interval: float                     = health_check_interval_sec
         self._health_check_timeout:  float                     = health_check_timeout_sec
         self._health_check_failures: int                       = max(1, health_check_failures)
         self._health_check_thread:   Optional[threading.Thread] = None
-        # Per-server consecutive failure counters  {server_id: int}
         self._health_fail_counts:    dict                      = {}
 
-        # v4.18.0: built-in synthetic canary prober for outer-ring resting nodes
         self._canary_probe_path:     Optional[str]             = canary_probe_path
         self._canary_probe_interval: float                     = canary_probe_interval_sec
         self._canary_probe_timeout:  float                     = canary_probe_timeout_sec
@@ -894,7 +527,6 @@ class HuddleCluster:
         self._canary_probes_failed:  int                       = 0
         self._canary_last_probe_ms:  float                     = 0.0
 
-        # v4.19.0: adaptive request hedging & speculative execution
         self._hedging_enabled:          bool                                = hedging_enabled
         self._hedging_delay_percentile: float                               = hedging_delay_percentile
         self._hedging_delay_floor_ms:   float                               = max(1.0, hedging_delay_floor_ms)
@@ -907,14 +539,12 @@ class HuddleCluster:
         self._hedging_throttled:        int                                 = 0
         self._hedging_latency_saved_ms: float                               = 0.0
 
-        # v4.20.0: AI/LLM token-aware thermal routing & streaming
         self._llm_routing_enabled:       bool            = llm_routing_enabled
         self._llm_token_cost_multiplier: float           = max(0.0, llm_token_cost_multiplier)
         self._llm_ttft_hedging_delay_ms: Optional[float] = llm_ttft_hedging_delay_ms
         self._total_tokens_routed:       int             = 0
         self._total_llm_requests:        int             = 0
 
-        # v4.21.0: Linux eBPF/XDP zero-copy data plane
         self._ebpf_enabled:              bool            = ebpf_enabled
         self._ebpf_interface:            str             = ebpf_interface
         self._ebpf_dataplane:            Optional[Any]   = None
@@ -925,7 +555,6 @@ class HuddleCluster:
             except Exception as _ebpf_exc:
                 log.warning(f"Could not initialize eBPF data plane: {_ebpf_exc}")
 
-        # v4.22.0: Autonomous Thermal Auto-Remediation & Self-Healing
         self._auto_remediation_enabled: bool = auto_remediation_enabled
         self._remediator: Optional[Any] = None
         if auto_remediation_enabled or remediation_policies:
@@ -940,7 +569,6 @@ class HuddleCluster:
             except Exception as _rem_exc:
                 log.warning(f"Could not initialize ClusterRemediator: {_rem_exc}")
 
-        # v4.23.0: Real-time Hardware Sensor Integration (CPU/GPU NVML)
         self._hardware_sensors_enabled: bool = hardware_sensors_enabled
         self._hardware_sensor_weight: float = max(0.0, min(1.0, hardware_sensor_weight))
         self._hardware_manager: Optional[Any] = None
@@ -956,25 +584,18 @@ class HuddleCluster:
             except Exception as _hw_exc:
                 log.warning(f"Could not initialize HardwareTelemetryManager: {_hw_exc}")
 
-        # v1.4.0: Admin REST API
         self._admin_port:   Optional[int]                      = None
         self._admin_server: Optional[http.server.HTTPServer]   = None
         self._admin_thread: Optional[threading.Thread]         = None
         self._inner_ring: deque[Server] = deque()
-        # Outer ring is a min-heap: coolest server always at index 0
         self._outer_ring: list[Server]  = []
 
-        # FIX (Memory Leak): bounded circular buffer
         self._rotation_log: deque[RotationEvent] = deque(
             maxlen=self.MAX_ROTATION_LOG
         )
 
-        #  Concurrency 
-        # FIX (Lock Contention): use RLock (reentrant) so internal
-        # helpers can acquire without deadlock
         self._lock = threading.RLock()
 
-        #  Background Thread 
         self._running = False
         self._rotation_thread: Optional[threading.Thread] = None
 
@@ -988,31 +609,11 @@ class HuddleCluster:
             f"adaptive={adaptive_thresholds}"
         )
 
-    #  Server Registration 
 
     def add_server(self, server: Server, force_inner: bool = False) -> None:
-        """
-        Register a server in the cluster.
-
-        If cold_start_sec > 0, the server always starts in the outer ring
-        regardless of force_inner, with a cold_start timer preventing
-        early promotion.
-
-        Args:
-            server:      Server instance to register (see Server class).
-            force_inner: If True and inner ring has space, place in inner ring
-                         directly. Ignored when cold_start_sec > 0.
-
-        Example:
-            cluster.add_server(
-                Server(id="s4", host="10.0.0.4", port=8080,
-                       weight=2.0, tags={"region": "eu-west"}),
-                force_inner=True,
-            )
-        """
+        """Register a server in the cluster."""
         server._EMA_ALPHA = self.ema_alpha
         with self._lock:
-            # v1.3.0: cold start protection -- always start in outer
             if self.cold_start_sec > 0:
                 server._cold_until = time.monotonic() + self.cold_start_sec
                 server.position    = Position.OUTER
@@ -1032,18 +633,7 @@ class HuddleCluster:
                 log.info(f"Added {server.id!r} -> outer ring")
 
     def remove_server(self, server_id: str) -> bool:
-        """
-        Gracefully remove a server from the cluster.
-
-        If removed from the inner ring, attempts to pull from the outer ring
-        to maintain min_inner_size. Logs a warning if server_id is not found.
-
-        Args:
-            server_id: The id string of the server to remove.
-
-        Returns:
-            True if the server was found and removed, False otherwise.
-        """
+        """Gracefully remove a server from the cluster."""
         with self._lock:
             for s in list(self._inner_ring):
                 if s.id == server_id:
@@ -1063,18 +653,7 @@ class HuddleCluster:
         return False
 
     def force_evict(self, server_id: str) -> bool:
-        """
-        Manually evict a server from the inner ring to the outer ring.
-
-        Useful for operator-triggered maintenance or draining a specific server
-        before a deployment. The on_eviction callback fires with reason=MANUAL.
-
-        Args:
-            server_id: The id string of the server to evict.
-
-        Returns:
-            True if the server was found in the inner ring and evicted.
-        """
+        """Manually evict a server from the inner ring to the outer ring."""
         with self._lock:
             for s in list(self._inner_ring):
                 if s.id == server_id:
@@ -1083,53 +662,27 @@ class HuddleCluster:
         return False
 
     def _emergency_server(self) -> Optional[Server]:
-        """
-        Fallback when the inner ring is unexpectedly empty.
-
-        Returns the coolest server from the outer ring so requests are never
-        dropped outright. If the outer ring is also empty (truly no servers),
-        returns None.
-
-        Must be called with self._lock held.
-        """
+        """Fallback when the inner ring is unexpectedly empty."""
         if self._outer_ring:
-            return self._outer_ring[0]  # min-heap: index 0 is the coolest
-        # Last resort: check draining servers
+            return self._outer_ring[0]
         for s, _, _ in self._draining_servers.values():
             return s
         return None
 
-    #  Request Routing 
 
     def get_server(self, affinity_key: Optional[str] = None) -> Optional[Server]:
-        """
-        Get next server from the inner ring.
-
-        Without affinity_key: round-robin (or weighted selection when traffic
-        ramps are active -- see start_traffic_ramp()).
-        With affinity_key: sticky session routing (see class docstring).
-
-        Args:
-            affinity_key: Any string that identifies a client or session.
-                          Pass None for standard stateless routing.
-
-        Returns:
-            A Server instance, or None if the cluster has no servers at all.
-        """
+        """Get next server from the inner ring."""
         with self._lock:
             if not self._inner_ring:
                 return self._emergency_server()
 
             if affinity_key is None:
-                # Use weighted selection when ramps are active; otherwise
-                # fast O(1) round-robin to avoid overhead on every request.
                 if self._ramps:
                     return self._weighted_select()
                 server = self._inner_ring[0]
                 self._inner_ring.rotate(-1)
                 return server
 
-            # Sticky session: look up existing binding
             inner_ids = {s.id: s for s in self._inner_ring}
             bound_id  = self._affinity_map.get(affinity_key)
 
@@ -1144,16 +697,7 @@ class HuddleCluster:
             return server
 
     def _weighted_select(self) -> Optional[Server]:
-        """
-        Weighted random server selection used when traffic ramps are active.
-
-        Each inner server's effective weight is taken from its active TrafficRamp
-        (if any) or its static server.weight.  Smooth weighted random selection
-        (single random draw proportional to cumulative weight) is used so that
-        low-weight canaries receive proportionally less traffic without starving.
-
-        Must be called with self._lock held.
-        """
+        """Weighted random server selection used when traffic ramps are active."""
         servers = list(self._inner_ring)
         if not servers:
             return None
@@ -1162,7 +706,7 @@ class HuddleCluster:
         for s in servers:
             ramp = self._ramps.get(s.id)
             w    = ramp.current_weight() if ramp else s.weight
-            weights.append(max(1e-6, w))   # guard against zero weight
+            weights.append(max(1e-6, w))
 
         total = sum(weights)
         r     = random.uniform(0.0, total)
@@ -1171,29 +715,12 @@ class HuddleCluster:
             cumulative += weight
             if r <= cumulative:
                 return server
-        return servers[-1]   # floating-point safety fallback
+        return servers[-1]
 
     def record_latency(self, server: Server, latency_ms: float) -> None:
-        """
-        v1.1.0 — Latency Feedback Loop.
-        v1.2.0 — Relative anomaly scoring (cluster-aware).
-
-        Call this after every request with the observed round-trip time.
-        The cluster:
-          1. Updates the server's rolling latency window
-          2. Computes cluster-wide average latency across all inner servers
-          3. Updates each server's latency_anomaly_score (relative, not absolute)
-          4. Refreshes the server's EMA temperature
-
-        Relative scoring means a server running at 60ms when cluster avg is 12ms
-        scores anomaly=1.0 (5x slower → max heat) and self-evicts quickly,
-        whereas absolute scoring (60/5000=0.0018) would never trigger eviction.
-        """
+        """v1.1.0 - Latency Feedback Loop. v1.2.0 - Relative anomaly scoring (cluster-aware)."""
         server.metrics.record_latency(latency_ms)
 
-        # Compute cluster baseline using MEDIAN (not mean).
-        # Median is robust to outliers — a single slow server won't pull
-        # the baseline up and mask its own anomaly.
         with self._lock:
             inner = list(self._inner_ring)
         avgs = [s.metrics.avg_response_ms for s in inner if s.metrics.avg_response_ms > 0]
@@ -1202,7 +729,6 @@ class HuddleCluster:
         server.metrics.update_latency_anomaly(cluster_baseline)
         server.update_temperature()
 
-        # Feed adaptive threshold controller (v1.3.0)
         with self._lock:
             inner_snap = list(self._inner_ring)
         p95_vals = [s.metrics.p95_latency() for s in inner_snap if s.metrics.p95_latency() > 0]
@@ -1213,22 +739,10 @@ class HuddleCluster:
                 self._adaptive.record_p95(cluster_p95)
 
     def batch_record_latency(self, measurements: list) -> None:
-        """
-        v1.3.3 -- Feed multiple latency samples in one call.
-
-        measurements: list of (server, latency_ms) tuples.
-
-        Example:
-            cluster.batch_record_latency([
-                (s1, 15.2),
-                (s2, 18.7),
-                (s3, 220.0),   # slow server
-            ])
-        """
+        """v1.3.3 -- Feed multiple latency samples in one call."""
         for server, latency_ms in measurements:
             server.metrics.record_latency(latency_ms)
 
-        # Compute cluster baseline once for all servers (efficient)
         with self._lock:
             inner = list(self._inner_ring)
         avgs = [s.metrics.avg_response_ms for s in inner if s.metrics.avg_response_ms > 0]
@@ -1238,7 +752,6 @@ class HuddleCluster:
             server.metrics.update_latency_anomaly(cluster_baseline)
             server.update_temperature()
 
-        # Feed P95 window
         p95_vals = [s.metrics.p95_latency() for s in inner if s.metrics.p95_latency() > 0]
         if p95_vals:
             cluster_p95 = statistics.mean(p95_vals)
@@ -1253,14 +766,7 @@ class HuddleCluster:
         completion_tokens: int = 0,
         apply_thermal_penalty: bool = True,
     ) -> None:
-        """
-        v4.20.0 — AI & LLM Token Feedback Loop.
-
-        Records prompt and completion token counts for an LLM inference server.
-        If apply_thermal_penalty is True (and llm_routing_enabled), applies a thermal
-        load penalty scaled by llm_token_cost_multiplier, simulating the GPU
-        memory footprint and compute strain of long-context generation.
-        """
+        """v4.20.0 - AI & LLM Token Feedback Loop."""
         server.metrics.record_tokens(prompt_tokens, completion_tokens)
         total_tokens = prompt_tokens + completion_tokens
 
@@ -1269,7 +775,6 @@ class HuddleCluster:
             self._total_llm_requests += 1
 
         if apply_thermal_penalty and self._llm_routing_enabled:
-            # Token cost penalty increases the raw thermal score
             token_heat = min(0.5, total_tokens * self._llm_token_cost_multiplier)
             with server._lock:
                 server.temperature = min(1.0, server.temperature + token_heat)
@@ -1281,13 +786,7 @@ class HuddleCluster:
         itl_ms: Optional[float] = None,
         total_latency_ms: Optional[float] = None,
     ) -> None:
-        """
-        v4.20.0 — AI & LLM Streaming Telemetry (TTFT & ITL).
-
-        Records Time-To-First-Token and Inter-Token-Latency.
-        Also feeds total round-trip latency into the cluster's anomaly detector
-        to trigger thermal eviction if a GPU worker's KV-cache becomes congested.
-        """
+        """v4.20.0 - AI & LLM Streaming Telemetry (TTFT & ITL)."""
         server.metrics.record_streaming_latency(ttft_ms, itl_ms)
         effective_latency = total_latency_ms if total_latency_ms is not None else ttft_ms
         self.record_latency(server, effective_latency)
@@ -1296,29 +795,7 @@ class HuddleCluster:
     def get_server_context(
         self, affinity_key: Optional[str] = None
     ) -> Generator[Optional[Server], None, None]:
-        """
-        Zero-boilerplate request routing with auto latency recording.
-
-        Context manager that picks a server, times the block, and
-        automatically calls record_latency() on exit.
-
-        Args:
-            affinity_key: Optional sticky-session key. When provided, the same
-                server is returned for the same key (see get_server()).
-
-        Example::
-
-            # Stateless
-            with cluster.get_server_context() as server:
-                response = requests.get(f"http://{server.host}:{server.port}/api")
-
-            # Sticky
-            with cluster.get_server_context(affinity_key=user_id) as server:
-                response = requests.get(f"http://{server.host}:{server.port}/api")
-
-        If the block raises an exception, the server's error_rate is incremented
-        and is_healthy is set to False if error_rate exceeds 0.5.
-        """
+        """Zero-boilerplate request routing with auto latency recording."""
         server = self.get_server(affinity_key=affinity_key)
         t0 = time.perf_counter()
         try:
@@ -1330,7 +807,6 @@ class HuddleCluster:
             if server is not None:
                 elapsed_ms = (time.perf_counter() - t0) * 1000
                 self.record_latency(server, elapsed_ms)
-                # Count error toward error_rate
                 server.metrics.error_rate = min(
                     1.0, server.metrics.error_rate * 0.9 + 0.1
                 )
@@ -1349,24 +825,7 @@ class HuddleCluster:
             raise
 
     def clear_affinity(self, key: Optional[str] = None) -> int:
-        """
-        Remove sticky-session bindings from the affinity map.
-
-        Args:
-            key: If provided, remove only this key's binding.
-                 If None, clear the entire affinity map.
-
-        Returns:
-            Number of bindings removed.
-
-        Example::
-
-            # Clear one session on logout
-            cluster.clear_affinity(user_id)
-
-            # Clear all bindings (e.g. after a deployment)
-            cluster.clear_affinity()
-        """
+        """Remove sticky-session bindings from the affinity map."""
         with self._lock:
             if key is None:
                 count = len(self._affinity_map)
@@ -1383,32 +842,11 @@ class HuddleCluster:
             return len(self._affinity_map)
 
     
-    # WebSocket / long-connection draining
     
 
     @contextmanager
     def ws_connection(self, server: Server) -> "Generator[Server, None, None]":
-        """
-        Context manager for tracking long-lived connections (WebSocket, SSE,
-        HTTP streaming, gRPC, etc.).
-
-        Increments the server's active_connections count on entry and
-        decrements it on exit even if an exception is raised.
-
-        While active_connections > 0 and ws_drain_timeout_sec > 0, the
-        cluster will not immediately evict the server to the outer ring.
-        Instead it is marked as DRAINING -- no new requests are routed to
-        it, but existing connections are allowed to finish.
-
-        Args:
-            server: The server returned by get_server() for this connection.
-
-        Example::
-
-            server = cluster.get_server()
-            with cluster.ws_connection(server) as s:
-                await websocket.handle(s.host, s.port)
-        """
+        """Context manager for tracking long-lived connections (WebSocket, SSE, HTTP streaming, gRPC, etc.)."""
         server.metrics.active_connections += 1
         try:
             yield server
@@ -1418,48 +856,21 @@ class HuddleCluster:
             )
 
     def ws_open(self, server: Server) -> None:
-        """
-        Manually register one long-lived connection on server.
-
-        Use ws_connection() for automatic cleanup.  Use this only when
-        the connection lifetime does not map cleanly to a Python scope
-        (e.g. async tasks, callbacks).
-
-        Args:
-            server: The server this connection belongs to.
-        """
+        """Manually register one long-lived connection on server."""
         server.metrics.active_connections += 1
 
     def ws_close(self, server: Server) -> None:
-        """
-        Manually release one long-lived connection on server.
-
-        Must be called exactly once per ws_open() call, even on error.
-        active_connections is clamped to 0 to guard against double-close.
-
-        Args:
-            server: The server whose connection just closed.
-        """
+        """Manually release one long-lived connection on server."""
         server.metrics.active_connections = max(
             0, server.metrics.active_connections - 1
         )
 
     def draining_servers(self) -> list:
-        """
-        Return servers currently in the DRAINING state.
-
-        Draining servers are no longer receiving new requests but are
-        still finishing open long-lived connections before moving to the
-        outer ring.
-
-        Returns:
-            List of Server objects with position == Position.DRAINING.
-        """
+        """Return servers currently in the DRAINING state."""
         with self._lock:
             return [s for s, _, _ in self._draining_servers.values()]
 
     
-    # Canary / rolling deploy
     
 
     def start_traffic_ramp(
@@ -1469,43 +880,7 @@ class HuddleCluster:
         target_weight:  float = 1.0,
         ramp_sec:       float = 60.0,
     ) -> TrafficRamp:
-        """
-        Gradually increase traffic to a server (canary / rolling deploy).
-
-        Starts a linear ramp from initial_weight to target_weight over
-        ramp_sec seconds.  While a ramp is active, get_server() uses
-        weighted random selection instead of plain round-robin so that
-        the canary server receives only its proportional share of traffic.
-
-        When the ramp completes, the server's static weight is updated to
-        target_weight and the ramp entry is removed automatically by the
-        rotation loop.
-
-        Args:
-            server_id:      ID of the inner-ring server to ramp.
-            initial_weight: Starting routing weight.  0.05 means the
-                            server receives ~5% of requests relative to
-                            weight-1.0 peers.
-            target_weight:  Final weight when ramp completes.  Typically
-                            1.0 (equal share with all other servers).
-            ramp_sec:       Duration of the ramp in seconds.
-
-        Returns:
-            The TrafficRamp tracking object.
-
-        Raises:
-            ValueError: server_id not found in the cluster.
-            ValueError: initial_weight or target_weight out of range (0, inf).
-
-        Example::
-
-            # Deploy new server with 5% canary traffic, ramp to 100% in 10 min
-            cluster.add_server(("v2", "10.0.0.4", 8080))
-            cluster.start_traffic_ramp("v2",
-                initial_weight=0.05,
-                target_weight=1.0,
-                ramp_sec=600.0)
-        """
+        """Gradually increase traffic to a server (canary / rolling deploy)."""
         if initial_weight <= 0:
             raise ValueError(f"initial_weight must be > 0, got {initial_weight}")
         if target_weight <= 0:
@@ -1534,21 +909,11 @@ class HuddleCluster:
             return ramp
 
     def stop_traffic_ramp(self, server_id: str) -> bool:
-        """
-        Cancel an active traffic ramp and immediately set the server to
-        its target weight.
-
-        Args:
-            server_id: ID of the server whose ramp to cancel.
-
-        Returns:
-            True if a ramp was found and cancelled, False otherwise.
-        """
+        """Cancel an active traffic ramp and immediately set the server to its target weight."""
         with self._lock:
             ramp = self._ramps.pop(server_id, None)
             if ramp is None:
                 return False
-            # Apply target weight immediately
             for s in self.all_servers():
                 if s.id == server_id:
                     s.weight = ramp.target_weight
@@ -1560,31 +925,12 @@ class HuddleCluster:
             return True
 
     def canary_status(self) -> list:
-        """
-        Return current status of all active traffic ramps.
-
-        Returns:
-            List of dicts with keys: server_id, start_weight, target_weight,
-            ramp_sec, current_weight, progress_pct, complete.
-
-        Example::
-
-            for status in cluster.canary_status():
-                print(f"{status['server_id']}: "
-                      f"{status['progress_pct']:.1f}% "
-                      f"(weight={status['current_weight']:.3f})")
-        """
+        """Return current status of all active traffic ramps."""
         with self._lock:
             return [ramp.to_dict() for ramp in self._ramps.values()]
 
     def _update_ramps(self) -> None:
-        """
-        Called each rotation cycle to clean up completed ramps.
-
-        When a ramp completes, the server's static weight is set to
-        target_weight and the ramp entry is removed from _ramps so that
-        get_server() reverts to fast round-robin.
-        """
+        """Called each rotation cycle to clean up completed ramps."""
         if not self._ramps:
             return
 
@@ -1602,19 +948,7 @@ class HuddleCluster:
             )
 
     def _get_server_excluding(self, excluded_ids: set) -> Optional[Server]:
-        """
-        Pick the next inner-ring server whose ID is not in excluded_ids.
-
-        Rotates the ring so that load is distributed across retries.
-        If every inner server has already been tried, falls back to the
-        round-robin choice (better than returning None and giving up).
-
-        Args:
-            excluded_ids: Set of server IDs to skip if possible.
-
-        Returns:
-            A Server instance, or None if the cluster is completely empty.
-        """
+        """Pick the next inner-ring server whose ID is not in excluded_ids."""
         with self._lock:
             if not self._inner_ring:
                 return self._emergency_server()
@@ -1626,7 +960,6 @@ class HuddleCluster:
                 if server.id not in excluded_ids:
                     return server
 
-            # Every server already tried -- return round-robin choice anyway
             server = self._inner_ring[0]
             self._inner_ring.rotate(-1)
             return server
@@ -1638,59 +971,7 @@ class HuddleCluster:
         retry_on: tuple = (Exception,),
         affinity_key: Optional[str] = None,
     ) -> "Any":
-        """
-        Execute fn(server) with automatic retry on a different server each time.
-
-        On failure the failed server's error_rate is penalised and a fresh
-        server is chosen for the next attempt.  Retries always use a server
-        that has not been tried in this call (if one is available), so a
-        single bad server cannot stall repeated retries.
-
-        Args:
-            fn:            Callable ``fn(server) -> result``.  Must be safe to
-                           call more than once (i.e. idempotent for your use
-                           case -- GET requests usually are, POST may not be).
-            max_retries:   Extra attempts after the first failure.  Total
-                           attempts = max_retries + 1.  Default 2.
-            retry_on:      Tuple of exception types that trigger a retry.
-                           Any exception NOT in this tuple is re-raised
-                           immediately without consuming a retry slot.
-                           Default: (Exception,) -- retry on anything.
-            affinity_key:  Optional sticky-session key used for the FIRST
-                           attempt only.  On retry a fresh server is chosen
-                           regardless of the key, because the bound server
-                           just failed.
-
-        Returns:
-            Whatever fn(server) returns on the first successful attempt.
-
-        Raises:
-            RetryExhaustedError: All attempts failed.  Inspect
-                ``.last_error``, ``.attempts``, ``.tried_server_ids``.
-            Any exception not in retry_on: re-raised immediately.
-
-        Example::
-
-            import requests as req
-
-            def fetch(server):
-                r = req.get(
-                    f"http://{server.host}:{server.port}/api/data",
-                    timeout=2,
-                )
-                r.raise_for_status()
-                return r.json()
-
-            try:
-                data = cluster.request_with_retry(
-                    fetch,
-                    max_retries=2,
-                    retry_on=(req.exceptions.ConnectionError,
-                              req.exceptions.Timeout),
-                )
-            except RetryExhaustedError as e:
-                logger.error("All servers failed: %s", e.last_error)
-        """
+        """Execute fn(server) with automatic retry on a different server each time."""
         if not isinstance(retry_on, tuple):
             retry_on = tuple(retry_on)
 
@@ -1698,8 +979,6 @@ class HuddleCluster:
         last_exc:   Optional[Exception] = None
 
         for attempt in range(max_retries + 1):
-            # First attempt: respect affinity_key if given.
-            # Subsequent attempts: exclude already-tried servers.
             if attempt == 0:
                 if affinity_key is not None:
                     server = self.get_server(affinity_key=affinity_key)
@@ -1729,11 +1008,9 @@ class HuddleCluster:
                 elapsed = (time.perf_counter() - t0) * 1000
                 self.record_latency(server, elapsed)
 
-                # Non-retryable exception -- propagate immediately
                 if not isinstance(exc, retry_on):
                     raise
 
-                # Penalise the failed server
                 server.metrics.error_rate = min(
                     1.0, server.metrics.error_rate * 0.9 + 0.1
                 )
@@ -1756,7 +1033,6 @@ class HuddleCluster:
                     if attempt < max_retries:
                         self._retry_stats["total_retries"] += 1
 
-        # All attempts exhausted
         with self._lock:
             self._retry_stats["exhausted_retries"] += 1
 
@@ -1793,40 +1069,9 @@ class HuddleCluster:
         )
         return best
 
-    #  Core Rotation Logic 
 
     def rotate(self) -> bool:
-        """
-        Run one full rotation cycle (the penguin huddle step).
-
-        Normally called automatically by the background daemon every
-        rotation_interval_sec. Can be called manually for testing or
-        custom scheduling.
-
-        Steps:
-            1. Evict overheated or floor-breaching inner servers to outer ring
-               (capped at max(1, |I|/3) per cycle -- thundering herd prevention).
-            2. Promote coolest eligible outer server to inner ring
-               (gated by min_outer_dwell_sec -- flapping prevention).
-            3. Evict unhealthy or circuit-breaker-tripped inner servers.
-
-        Returns:
-            True if any server changed rings during this cycle.
-        
-
-        Step 1: Evict overheated inner servers → outer ring
-        Step 2: Pull cooled outer servers → inner ring
-        Returns True if any rotation happened.
-
-        FIX (Thundering Herd):
-          Max evictions per cycle = max(1, inner_size // 3)
-
-        FIX (Flapping):
-          - rotation_cooldown_sec: minimum time between evictions per server
-          - min_outer_dwell_sec: minimum time in outer before re-entry
-          - hysteresis gap: heat_threshold >> cool_threshold
-        """
-        # v1.3.0: update adaptive thresholds before rotation
+        """Run one full rotation cycle (the penguin huddle step)."""
         if self._adaptive:
             self.heat_threshold, self.cool_threshold = self._adaptive.maybe_adapt()
 
@@ -1834,19 +1079,16 @@ class HuddleCluster:
             rotated = False
             now     = time.monotonic()
 
-            # v4.23.0: Hardware thermal fusion
             if self._hardware_manager and self._hardware_manager.enabled:
                 for s in list(self._inner_ring) + list(self._outer_ring):
                     s.temperature = self._hardware_manager.fuse_temperature(s.id, s.temperature)
 
-            # Step 1: Evict overheated OR floor-breaching inner servers
             candidates = []
             for s in list(self._inner_ring):
                 cooldown_ok  = (now - s.last_rotated) >= self.rotation_cooldown_sec
                 overheated   = s.is_overheated(self.heat_threshold)
                 unhealthy    = not s.metrics.is_healthy
 
-                # v1.3.0: absolute latency floor -- evict regardless of anomaly
                 floor_breach = (
                     self.absolute_latency_floor_ms is not None
                     and s.metrics.avg_response_ms > 0
@@ -1866,7 +1108,6 @@ class HuddleCluster:
                 self._move_to_outer(server, reason)
                 rotated = True
 
-            # Step 2: Pull cooled outer servers into inner
             while (
                 self._outer_ring
                 and len(self._inner_ring) < self.max_inner_size
@@ -1874,14 +1115,12 @@ class HuddleCluster:
                 coolest    = self._outer_ring[0]
                 dwell_time = time.monotonic() - coolest.last_rotated
 
-                # v1.3.0: cold-start protection gate
                 if coolest.is_cold_start():
                     break
 
                 if dwell_time < self.min_outer_dwell_sec:
                     break
 
-                # v4.22.0: Quarantine / Healing gate
                 if self._remediator and self._remediator.is_quarantined(coolest.id):
                     break
 
@@ -1892,10 +1131,6 @@ class HuddleCluster:
                 else:
                     break
 
-            # Step 3: Health evictions + circuit breaker (v1.3.3)
-            # Note: health/circuit evictions also respect min_inner_size guard
-            # but are NOT subject to the thundering herd cap (intentional --
-            # unhealthy servers should be removed promptly).
             for server in list(self._inner_ring):
                 if len(self._inner_ring) <= self.min_inner_size:
                     break
@@ -1917,7 +1152,6 @@ class HuddleCluster:
                         except Exception as _cb_exc:
                             log.debug(f"Circuit breaker remediation error: {_cb_exc}")
 
-            # Step 4 (v4.22.0): Check stale servers stuck in cooling ring
             if self._remediator:
                 try:
                     for s_id, pol in self._remediator.check_stale_cooling_ring():
@@ -1927,7 +1161,6 @@ class HuddleCluster:
                 except Exception as _stale_exc:
                     log.debug(f"Stale remediation check error: {_stale_exc}")
 
-            # Degraded cluster alert: inner ring below minimum size
             if len(self._inner_ring) < self.min_inner_size:
                 self._fire_alert(
                     event="degraded",
@@ -1948,7 +1181,6 @@ class HuddleCluster:
 
             return rotated
 
-    #  Internal Move Helpers 
 
     def _move_to_outer(self, server: Server, reason: EvictionReason) -> None:
         now     = time.monotonic()
@@ -1957,8 +1189,6 @@ class HuddleCluster:
         server.last_rotated            = now
         server.rotation_count         += 1
 
-        # Purge stale affinity bindings for this server so future requests
-        # with the same key are re-mapped to a healthy inner server.
         stale_keys = [k for k, v in self._affinity_map.items() if v == server.id]
         for k in stale_keys:
             del self._affinity_map[k]
@@ -1967,13 +1197,8 @@ class HuddleCluster:
         if reason == EvictionReason.ABSOLUTE_LATENCY:
             server.temperature = max(server.temperature, 0.8)
 
-        # Remove from inner ring -- server stops receiving new requests now
         self._inner_ring.remove(server)
 
-        # If draining is enabled and the server has open long-lived connections,
-        # park it in the draining dict instead of the outer ring.
-        # The rotation loop calls _check_draining_servers() each cycle and
-        # completes the eviction once all connections close or the timeout elapses.
         if (self._ws_drain_timeout > 0
                 and server.metrics.active_connections > 0
                 and server.id not in self._draining_servers):
@@ -1985,9 +1210,8 @@ class HuddleCluster:
                 f"timeout={self._ws_drain_timeout}s  "
                 f"reason={reason.value}"
             )
-            return  # Eviction alert fires later when drain completes
+            return
 
-        # No draining needed -- move directly to outer ring
         self._complete_eviction(server, reason)
 
     def _complete_eviction(self, server: Server, reason: EvictionReason) -> None:
@@ -2037,7 +1261,6 @@ class HuddleCluster:
             },
         )
 
-        # v4.22.0: Autonomous Thermal Auto-Remediation on eviction
         if self._remediator:
             try:
                 matched_pol = self._remediator.record_eviction(server.id, server.temperature)
@@ -2061,7 +1284,6 @@ class HuddleCluster:
         server.position                      = Position.INNER
         server.last_rotated                  = now
         server.rotation_count               += 1
-        # v4.22.0: Reset remediation counters upon genuine thermal recovery
         if server.temperature <= self.cool_threshold:
             server._consecutive_evictions = 0
             if self._remediator:
@@ -2108,25 +1330,14 @@ class HuddleCluster:
             self._move_to_inner(s)
             log.info(f"Pulled {s.id!r} to maintain min_inner ({reason})")
 
-    #  Background Rotation Daemon 
 
     def start(self, rotation_interval_sec: float = DEFAULT_ROTATION_INTERVAL) -> None:
-        """
-        Start the background rotation daemon thread.
-
-        If state_file was set in the constructor and the file exists,
-        server temperatures and metrics are restored automatically before
-        the first rotation cycle runs.
-
-        If checkpoint_interval_sec > 0, a background checkpoint thread
-        saves state to state_file every checkpoint_interval_sec seconds.
-        """
+        """Start the background rotation daemon thread."""
         if self._running:
             log.warning("HuddleCluster already running")
             return
         self._running = True
 
-        # Auto-load state before the first rotation cycle
         if self._state_file:
             try:
                 self.load_state()
@@ -2141,7 +1352,6 @@ class HuddleCluster:
         )
         self._rotation_thread.start()
 
-        # Auto-checkpoint thread
         if self._checkpoint_interval > 0 and self._state_file:
             self._checkpoint_thread = threading.Thread(
                 target=self._checkpoint_loop,
@@ -2153,7 +1363,6 @@ class HuddleCluster:
         if self._gossip_agent:
             self._gossip_agent.start(self)
 
-        # Alert delivery thread
         if self._alert_webhooks:
             self._alert_thread = threading.Thread(
                 target=self._alert_delivery_loop,
@@ -2162,7 +1371,6 @@ class HuddleCluster:
             )
             self._alert_thread.start()
 
-        # Built-in HTTP health checker thread
         if self._health_check_path:
             self._health_check_thread = threading.Thread(
                 target=self._health_check_loop,
@@ -2171,7 +1379,6 @@ class HuddleCluster:
             )
             self._health_check_thread.start()
 
-        # Built-in synthetic canary prober thread (v4.18.0)
         if self._canary_probe_path:
             self._canary_probe_thread = threading.Thread(
                 target=self._canary_probe_loop,
@@ -2183,16 +1390,7 @@ class HuddleCluster:
         log.info(f"HuddleCluster started (interval={rotation_interval_sec}s)")
 
     def stop(self, timeout: float = 5.0, drain_timeout_sec: float = 0.0) -> None:
-        """
-        Gracefully stop the rotation daemon.
-
-        drain_timeout_sec: if > 0, wait for in-flight requests to complete
-            before stopping. Stops waiting when all active_connections reach 0
-            or the timeout elapses.
-
-        If state_file was set, the final cluster state is saved to disk
-        before the thread is joined so the next startup restores temperatures.
-        """
+        """Gracefully stop the rotation daemon."""
         if drain_timeout_sec > 0:
             log.info(f"Draining connections (timeout={drain_timeout_sec}s)...")
             deadline = time.monotonic() + drain_timeout_sec
@@ -2210,7 +1408,6 @@ class HuddleCluster:
 
         self._running = False
 
-        # Save state before threads stop so we capture the latest temperatures
         if self._state_file:
             try:
                 self.save_state()
@@ -2222,8 +1419,6 @@ class HuddleCluster:
         if self._checkpoint_thread and self._checkpoint_thread.is_alive():
             self._checkpoint_thread.join(timeout=timeout)
         if self._alert_thread and self._alert_thread.is_alive():
-            # Sentinel None tells the delivery loop to drain remaining
-            # items and exit cleanly
             self._alert_queue.put(None)
             self._alert_thread.join(timeout=timeout)
         if self._health_check_thread and self._health_check_thread.is_alive():
@@ -2258,17 +1453,7 @@ class HuddleCluster:
             time.sleep(interval)
 
     def _check_draining_servers(self) -> None:
-        """
-        Complete eviction for servers whose drain period has finished.
-
-        Called every rotation cycle.  A draining server moves to the outer
-        ring when either:
-          - active_connections reaches 0 (all long-lived connections closed), or
-          - ws_drain_timeout_sec elapses (hard deadline).
-
-        Must be called under the cluster lock or from the rotation thread
-        (which holds no external lock but is the sole writer to _draining_servers).
-        """
+        """Complete eviction for servers whose drain period has finished."""
         if not self._draining_servers:
             return
 
@@ -2315,22 +1500,11 @@ class HuddleCluster:
                 log.warning(f"Auto-checkpoint failed: {exc}")
 
     
-    # Built-in HTTP health checker
     
 
     def _health_check_loop(self) -> None:
-        """
-        Background thread: ping each server's health endpoint periodically.
-
-        Sleeps for health_check_interval_sec BEFORE the first check so that
-        a freshly started cluster is not hammered immediately, and tests can
-        manipulate server state before the first automatic probe.
-        Exits cleanly when _running becomes False.
-        """
+        """Background thread: ping each server's health endpoint periodically."""
         while self._running:
-            # Sleep first (before checking) so the first probe does not race
-            # with startup code and does not fire before the caller has had a
-            # chance to set up their own state.
             deadline = time.monotonic() + self._health_check_interval
             while self._running and time.monotonic() < deadline:
                 time.sleep(0.25)
@@ -2362,7 +1536,6 @@ class HuddleCluster:
                 sid = server.id
                 if healthy:
                     if not server.metrics.is_healthy:
-                        # Recovery: restore and reset failure counter
                         server.metrics.is_healthy = True
                         self._health_fail_counts[sid] = 0
                         log.info(f"Health check: {sid!r} recovered ({url})")
@@ -2398,18 +1571,7 @@ class HuddleCluster:
                             )
 
     def health_check_status(self) -> list:
-        """
-        Return the current health-check state for every registered server.
-
-        Returns:
-            List of dicts with keys: server_id, is_healthy, consecutive_failures,
-            health_check_url. Empty list when health_check_path is not configured.
-
-        Example::
-
-            for s in cluster.health_check_status():
-                print(s["server_id"], "healthy" if s["is_healthy"] else "UNHEALTHY")
-        """
+        """Return the current health-check state for every registered server."""
         if not self._health_check_path:
             return []
         result = []
@@ -2423,9 +1585,6 @@ class HuddleCluster:
                 ),
             })
         return result
-
-
-    # Built-in Synthetic Canary Prober (v4.18.0)
 
 
     def _canary_probe_loop(self) -> None:
@@ -2569,28 +1728,7 @@ class HuddleCluster:
         allow_hedging: bool = True,
         affinity_key: Optional[str] = None,
     ) -> Any:
-        """
-        Execute request with Adaptive Request Hedging & Speculative Execution (v4.19.0).
-
-        Google 'Tail at Scale' pattern: Dispatches request to the primary inner server.
-        If primary does not return within hedging_delay_ms (computed dynamically from
-        cluster P95 if None), dispatches a speculative backup request to the coolest
-        available server. Returns whichever result finishes first.
-
-        A budget ratio safeguard ensures speculative backups never exceed
-        hedging_budget_ratio (default 5%) of total request traffic.
-
-        Args:
-            fn: Callable receiving Server instance and returning result.
-            timeout_ms: Hard deadline for the entire operation in ms.
-            hedging_delay_ms: Override delay before speculative backup. If None,
-                computed dynamically from cluster P95 latency.
-            allow_hedging: Set to False for non-idempotent operations (e.g. POST/writes).
-            affinity_key: Optional sticky-session routing key.
-
-        Returns:
-            Result returned by fn.
-        """
+        """Execute request with Adaptive Request Hedging & Speculative Execution."""
         with self._lock:
             self._hedging_total_requests += 1
 
@@ -2613,7 +1751,6 @@ class HuddleCluster:
                 primary.metrics.error_rate = min(1.0, primary.metrics.error_rate * 0.9 + 0.1)
                 raise
 
-        # Determine hedging delay
         if hedging_delay_ms is not None:
             delay_sec = max(0.001, hedging_delay_ms / 1000.0)
         else:
@@ -2629,7 +1766,6 @@ class HuddleCluster:
             effective_delay = max(self._hedging_delay_floor_ms, cluster_p95)
             delay_sec = effective_delay / 1000.0
 
-        # Check budget ratio
         with self._lock:
             ratio = self._hedging_hedged_requests / max(1, self._hedging_total_requests)
             budget_ok = (self._hedging_total_requests < 10) or (ratio < self._hedging_budget_ratio)
@@ -2655,18 +1791,14 @@ class HuddleCluster:
         f1 = executor.submit(_execute, primary)
 
         try:
-            # Wait for primary within the hedging delay
             res, elapsed, _ = f1.result(timeout=delay_sec)
             return res
         except concurrent.futures.TimeoutError:
-            # Primary exceeded hedging delay!
             pass
         except Exception:
-            # Primary failed outright before delay. If secondary can be dispatched, failover!
             if not budget_ok:
                 raise
 
-        # Primary did not complete in time (or failed early) - check if we can launch backup
         secondary = None
         with self._lock:
             candidates = [s for s in self._inner_ring if s.id != primary.id]
@@ -2683,7 +1815,6 @@ class HuddleCluster:
             except Exception:
                 raise
 
-        # Launch speculative backup request
         with self._lock:
             self._hedging_hedged_requests += 1
 
@@ -2747,14 +1878,7 @@ class HuddleCluster:
         ttft_hedging_delay_ms: Optional[float] = None,
         affinity_key: Optional[str] = None,
     ) -> Any:
-        """
-        v4.20.0 — AI/LLM Token-Aware & TTFT Speculative Execution Gateway.
-
-        Executes an LLM inference call with token accounting and TTFT-hedged failover.
-        Selects primary server, dispatches request, and automatically tracks token consumption.
-        If TTFT delay exceeds cluster TTFT threshold (or ttft_hedging_delay_ms),
-        dispatches speculative request to the coolest resting or inner GPU node.
-        """
+        """v4.20.0 - AI/LLM Token-Aware & TTFT Speculative Execution Gateway."""
         effective_delay = (
             ttft_hedging_delay_ms
             if ttft_hedging_delay_ms is not None
@@ -2825,7 +1949,6 @@ class HuddleCluster:
             "active_table": [],
         }
 
-    # v4.22.0: Autonomous Thermal Auto-Remediation & Self-Healing
     def remediation_status(self) -> dict:
         """Return diagnostic metrics for autonomous auto-remediation and self-healing."""
         if self._remediator:
@@ -2849,7 +1972,6 @@ class HuddleCluster:
             return False
         from huddle_cluster_pkg.cluster_remediator import RemediationActionType, RemediationPolicy, RemediationTrigger
         with self._lock:
-            # Match first available policy or default callback
             pol = None
             for p in self._remediator.policies:
                 if p.enabled:
@@ -2870,7 +1992,6 @@ class HuddleCluster:
             return self._remediator.clear_quarantine(server_id)
         return False
 
-    # v4.23.0: Real-Time Hardware Sensor Integration (CPU/GPU NVML)
     def record_hardware_telemetry(
         self,
         server_id: str,
@@ -2917,52 +2038,18 @@ class HuddleCluster:
 
 
     
-    # Admin REST API
     
 
     def serve_admin(self, port: int = 9000, host: str = "127.0.0.1") -> int:
-        """
-        Start a lightweight HTTP admin API on the given port.
-
-        The admin server runs in a background daemon thread and does not
-        block the caller. Call stop_admin() to shut it down, or it exits
-        automatically when the main process ends.
-
-        Endpoints
-        ---------
-        GET  /admin/health          Full health_report() as JSON
-        GET  /admin/servers         All servers with metrics
-        GET  /admin/canary          Active traffic ramp status
-        GET  /admin/alerts          Recent alert history (last 20)
-        POST /admin/evict/<id>      Force-evict server to outer ring
-        POST /admin/set_healthy/<id>?healthy=true|false
-                                    Manually set server is_healthy flag
-        POST /admin/clear_affinity  Clear all sticky-session bindings
-        POST /admin/ramp/<id>?initial=0.1&target=1.0&ramp_sec=60
-                                    Start a traffic ramp on a server
-        POST /admin/stop_ramp/<id>  Cancel an active traffic ramp
-
-        Args:
-            port: TCP port to listen on (default 9000).
-            host: Interface to bind to (default 127.0.0.1 = loopback only).
-
-        Returns:
-            The port the admin server is bound to.
-
-        Example::
-
-            cluster.start()
-            cluster.serve_admin(port=9000)
-            # curl http://127.0.0.1:9000/admin/health
-        """
+        """Start a lightweight HTTP admin API on the given port."""
         if self._admin_server is not None:
             raise RuntimeError("Admin server is already running.")
 
-        cluster = self  # closure reference
+        cluster = self
 
         class _AdminHandler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
-                pass  # silence default access log
+                pass
 
             def _send_json(self, data: object, status: int = 200) -> None:
                 body = json.dumps(data, indent=2).encode()
@@ -3087,30 +2174,10 @@ class HuddleCluster:
         log.info("Admin API stopped")
 
     
-    # Real-time Web Dashboard
     
 
     def serve_dashboard(self, port: int = 8888, host: str = "127.0.0.1") -> int:
-        """
-        Start a real-time web dashboard on the given port.
-
-        Opens a browser-ready HTML page that auto-refreshes cluster state
-        every 2 seconds using Server-Sent Events (SSE). No external
-        dependencies -- pure stdlib HTTP server + inline HTML/JS/CSS.
-
-        Args:
-            port: TCP port to listen on (default 8888). Pass 0 for OS-assigned.
-            host: Interface to bind (default 127.0.0.1 = loopback only).
-
-        Returns:
-            The port the dashboard server is bound to.
-
-        Example::
-
-            cluster.start()
-            port = cluster.serve_dashboard(port=8888)
-            # Open http://127.0.0.1:8888 in your browser
-        """
+        """Start a real-time web dashboard on the given port."""
         if hasattr(self, "_dashboard_server") and self._dashboard_server is not None:
             raise RuntimeError("Dashboard server is already running.")
 
@@ -3282,7 +2349,6 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                     self.wfile.write(body)
 
                 elif self.path == "/dashboard/stream":
-                    # Server-Sent Events endpoint
                     self.send_response(200)
                     self.send_header("Content-Type",  "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
@@ -3302,7 +2368,6 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                         pass
 
                 elif self.path == "/dashboard/snapshot":
-                    # One-shot JSON snapshot for testing / curl
                     body = json.dumps(cluster.health_report(), indent=2).encode()
                     self.send_response(200)
                     self.send_header("Content-Type",   "application/json")
@@ -3359,25 +2424,7 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
         server_id: Optional[str] = None,
         data:      Optional[dict] = None,
     ) -> None:
-        """
-        Enqueue an alert for async delivery to configured webhook URLs.
-
-        Returns immediately -- HTTP delivery happens in the background
-        alert thread so routing latency is never affected.
-
-        If no webhooks are configured, or the event is not in alert_on,
-        this is a no-op.
-
-        If the alert queue is full (1000 pending alerts), the alert is
-        dropped and a warning is logged.  This prevents a slow/down
-        webhook from consuming unbounded memory.
-
-        Args:
-            event:     Short event name (e.g. "eviction", "degraded").
-            level:     Severity -- "INFO", "WARNING", or "CRITICAL".
-            server_id: ID of affected server, or None for cluster events.
-            data:      Additional context dict included in the payload.
-        """
+        """Enqueue an alert for async delivery to configured webhook URLs."""
         if not self._alert_webhooks or event not in self._alert_on:
             return
 
@@ -3399,13 +2446,7 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
             )
 
     def _alert_delivery_loop(self) -> None:
-        """
-        Background thread: drain the alert queue and POST to each webhook.
-
-        Runs until a None sentinel is placed in the queue (by stop()).
-        HTTP errors are logged as warnings and never crash the thread.
-        Each alert is delivered to ALL configured webhook URLs.
-        """
+        """Background thread: drain the alert queue and POST to each webhook."""
         while True:
             try:
                 alert = self._alert_queue.get(timeout=1.0)
@@ -3415,7 +2456,6 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                 continue
 
             if alert is None:
-                # Drain remaining items before exiting
                 while not self._alert_queue.empty():
                     item = self._alert_queue.get_nowait()
                     if item is not None:
@@ -3447,56 +2487,14 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                 log.warning("Alert delivery to %r failed: %s", url, exc)
 
     def alert_history(self, limit: int = 20) -> list:
-        """
-        Return the most recent alerts as a list of dicts.
-
-        Includes alerts regardless of whether HTTP delivery succeeded.
-        Useful for debugging and surfacing recent events via the admin API
-        or health endpoint.
-
-        Args:
-            limit: Maximum number of alerts to return (newest last).
-                   Clamped to the history buffer size (100).
-
-        Returns:
-            List of alert dicts with keys: event, level, timestamp,
-            server_id, data.
-
-        Example::
-
-            for alert in cluster.alert_history(limit=5):
-                print(alert["event"], alert["level"], alert["data"])
-        """
+        """Return the most recent alerts as a list of dicts."""
         return [a.to_dict() for a in list(self._alert_history)[-limit:]]
 
     
-    # Persistent state
     
 
     def save_state(self, path: Optional[str] = None) -> str:
-        """
-        Serialize cluster state to a JSON file.
-
-        Saves per-server temperature, metrics, latency histogram samples,
-        and rotation counters.  The write is atomic: data goes to a
-        ``<path>.tmp`` file first, then renamed over the target so the
-        file is never left in a half-written state.
-
-        Args:
-            path: Destination file path.  If None, uses the state_file
-                  configured in the constructor.
-
-        Returns:
-            The path that was written to.
-
-        Raises:
-            ValueError: No path provided and no state_file configured.
-            OSError:    File system error during write or rename.
-
-        Example::
-
-            cluster.save_state("/var/lib/huddle/cluster.json")
-        """
+        """Serialize cluster state to a JSON file."""
         target = path or self._state_file
         if not target:
             raise ValueError(
@@ -3515,7 +2513,6 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                     "rotation_count":        s.rotation_count,
                     "total_inner_time":      s.total_inner_time,
                     "total_outer_time":      s.total_outer_time,
-                    # Full 1000-sample histogram window
                     "histogram_samples":     list(s.metrics._histogram_window),
                 }
             state = {
@@ -3554,33 +2551,7 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
         return target
 
     def load_state(self, path: Optional[str] = None) -> int:
-        """
-        Restore cluster state from a JSON file written by save_state().
-
-        Only servers that are currently registered in the cluster are
-        restored; extra entries in the file are silently skipped.  This
-        means you can safely add or remove servers between restarts.
-
-        After loading, each server's EMA latency window is seeded with
-        the last 10 histogram samples so the first rotation cycle has
-        realistic latency data immediately.
-
-        Args:
-            path: Source file path.  If None, uses the state_file
-                  configured in the constructor.
-
-        Returns:
-            Number of servers whose state was restored.
-
-        Raises:
-            ValueError: No path provided and no state_file configured.
-            OSError / json.JSONDecodeError: File cannot be read or parsed.
-
-        Example::
-
-            restored = cluster.load_state("/var/lib/huddle/cluster.json")
-            print(f"Restored {restored} servers")
-        """
+        """Restore cluster state from a JSON file written by save_state()."""
         target = path or self._state_file
         if not target:
             raise ValueError(
@@ -3615,13 +2586,10 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                 s.total_inner_time              = float(data.get("total_inner_time", 0.0))
                 s.total_outer_time              = float(data.get("total_outer_time", 0.0))
 
-                # Restore histogram window
                 samples = [float(v) for v in data.get("histogram_samples", [])]
                 s.metrics._histogram_window.clear()
                 s.metrics._histogram_window.extend(samples)
 
-                # Seed fast EMA window with last 10 histogram samples
-                # so the first rotation cycle has realistic latency data
                 s.metrics._latency_window.clear()
                 s.metrics._latency_window.extend(samples[-10:])
 
@@ -3638,26 +2606,10 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
         )
         return restored
 
-    #  Analytics, Fairness & Observability 
 
     def fairness_score(self) -> float:
-        """
-        Gini coefficient measuring inner-ring server dwell-time fairness.
-
-        Computes the Gini coefficient over total_inner_time of all currently
-        active inner-ring servers. Outer-ring servers are excluded -- they are
-        intentionally resting, not unfairly skipped.
-
-        Interpretation:
-            0.00 -- perfectly fair (all inner servers share duty equally)
-            0.30 -- alert threshold for production monitoring
-            1.00 -- completely unfair (one server bears all load)
-
-        Returns:
-            Gini coefficient in [0, 1]. Returns 0.0 for clusters with
-            fewer than 2 inner-ring servers.
-        """
-        servers = self.inner_servers()   # v1.2.0: inner only
+        """Gini coefficient measuring inner-ring server dwell-time fairness."""
+        servers = self.inner_servers()
         if len(servers) < 2:
             return 0.0
         times = [s.total_inner_time for s in servers]
@@ -3768,17 +2720,7 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
 
 
     def prometheus_metrics(self) -> str:
-        """
-        v1.3.0 -- Prometheus text exposition format for /metrics endpoint.
-
-        v1.4.0 -- Added per-server p50, p99 latency histograms.
-
-        Example FastAPI integration::
-
-            @app.get("/metrics", response_class=PlainTextResponse)
-            def metrics():
-                return cluster.prometheus_metrics()
-        """
+        """v1.3.0 -- Prometheus text exposition format for /metrics endpoint."""
         lines = [
             "# HELP huddle_server_temperature EMA temperature score (0=cool, 1=hot)",
             "# TYPE huddle_server_temperature gauge",
@@ -4019,19 +2961,8 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
         )
 
 
-
-
-#  Adaptive Threshold Controller 
-
-
 class AdaptiveThresholdController:
-    """
-    v1.3.0 -- Auto-adjusts heat/cool thresholds based on cluster P95 history.
-
-    When cluster P95 is stable and low, thresholds tighten (more sensitive).
-    When P95 is high or rising (sustained load), thresholds loosen to avoid
-    over-eviction. Uses a rolling window of cluster P95 samples.
-    """
+    """v1.3.0 -- Auto-adjusts heat/cool thresholds based on cluster P95 history."""
 
     def __init__(
         self,
@@ -4063,11 +2994,9 @@ class AdaptiveThresholdController:
             if (now - self._last_adapted) < self.adaptation_interval:
                 return self._current_heat, self._current_cool
 
-            # Need at least window_size samples to establish baseline
             if len(self._p95_window) < self.window_size:
                 return self._current_heat, self._current_cool
 
-            # Establish baseline from oldest half of window
             window   = list(self._p95_window)
             half     = max(1, len(window) // 2)
             baseline = statistics.median(window[:half])
@@ -4075,9 +3004,9 @@ class AdaptiveThresholdController:
             ratio    = recent / max(baseline, 1.0)
 
             if ratio > 1.5:
-                adjustment = self.max_delta           # sustained stress -- loosen
+                adjustment = self.max_delta
             elif ratio < 0.7:
-                adjustment = -self.max_delta          # very healthy -- tighten
+                adjustment = -self.max_delta
             else:
                 t          = (ratio - 0.7) / 0.8
                 adjustment = (t * 2 - 1) * self.max_delta
@@ -4106,24 +3035,8 @@ class AdaptiveThresholdController:
         return self._current_cool
 
 
-#  Gossip Agent 
-
-
 class GossipAgent:
-    """
-    v1.3.0 -- Lightweight UDP multicast gossip for distributed temperature sharing.
-
-    Each HuddleCluster instance broadcasts its inner-ring server temperatures
-    to peer clusters. Peers use received data as advisory signals only.
-
-    Protocol: UDP multicast, JSON payload, best-effort delivery.
-
-    Usage:
-        agent  = GossipAgent(node_id="node-1")
-        cluster = create_cluster([...])
-        cluster.start(gossip_agent=agent)  # or pass gossip_agent= to HuddleCluster()
-        peers  = agent.peer_states()       # {node_id: [{id, temp, avg_ms, pos}]}
-    """
+    """v1.3.0 -- Lightweight UDP multicast gossip for distributed temperature sharing."""
 
     MULTICAST_GROUP   = "224.0.0.251"
     DEFAULT_PORT      = 9999
@@ -4221,27 +3134,12 @@ class GossipAgent:
         finally:
             sock.close()
 
-#  Quick-start helper 
-
 
 def create_cluster(
     server_addresses: list[tuple[str, str, int]],
     **kwargs,
 ) -> HuddleCluster:
-    """
-    Convenience factory.
-
-    server_addresses: list of (id, host, port) tuples
-    kwargs: passed to HuddleCluster constructor
-
-    Example:
-        cluster = create_cluster([
-            ("s1", "10.0.0.1", 8080),
-            ("s2", "10.0.0.2", 8080),
-            ("s3", "10.0.0.3", 8080),
-        ])
-        cluster.start()
-    """
+    """Convenience factory."""
     cluster = HuddleCluster(**kwargs)
     for idx, addr in enumerate(server_addresses):  # noqa: E501
         sid    = addr[0]
@@ -4253,8 +3151,6 @@ def create_cluster(
         cluster.add_server(s, force_inner=(idx < cluster.max_inner_size))
     return cluster
 
-
-#  Demo 
 
 if __name__ == "__main__":
     from time import sleep
@@ -4273,11 +3169,10 @@ if __name__ == "__main__":
         for i in range(30):
             with cluster.get_server_context() as server:
                 if server:
-                    # Simulate: s2 becomes slow after iteration 10
                     if server.id == "s2" and i > 10:
-                        sleep(0.08)   # 80 ms — hot
+                        sleep(0.08)
                     else:
-                        sleep(0.015)  # 15 ms — normal
+                        sleep(0.015)
                     print(f"[{i:02d}] → {server.id}  temp={server.temperature:.3f}  "
                           f"avg_ms={server.metrics.avg_response_ms:.1f}")
 

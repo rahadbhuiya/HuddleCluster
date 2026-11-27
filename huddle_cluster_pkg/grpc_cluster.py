@@ -1,32 +1,5 @@
 """
-HuddleCluster gRPC Support (v1.4.0).
-
-Thermal-aware gRPC channel routing using the same dual-ring algorithm
-as the HTTP cluster. Instead of (host, port) routing, this module manages
-gRPC channels and provides a context manager that returns a ready channel.
-
-Requires: pip install grpcio
-
-Usage:
-    from huddle_cluster_pkg.grpc_cluster import create_grpc_cluster
-
-    cluster = create_grpc_cluster([
-        ("s1", "10.0.0.1", 50051),
-        ("s2", "10.0.0.2", 50051),
-        ("s3", "10.0.0.3", 50051),
-    ])
-    cluster.start()
-
-    # Get a channel for one RPC call
-    with cluster.get_channel() as channel:
-        stub = MyService.Stub(channel)
-        response = stub.MyMethod(request)
-
-    # Or get the underlying server for full control
-    server = cluster.get_server()
-    channel = cluster.channel_for(server)
-
-    cluster.stop()
+Thermal-aware gRPC channel routing wrapper.
 """
 
 from __future__ import annotations
@@ -40,22 +13,7 @@ log = logging.getLogger("huddle.grpc")
 
 
 class GrpcCluster:
-    """
-    A HuddleCluster wrapper that manages gRPC channels alongside server routing.
-
-    Each registered server gets a persistent gRPC channel that is created
-    once and reused. Channels for evicted servers are gracefully shut down.
-    Channels for recovered servers are re-created automatically.
-
-    Args:
-        cluster:          An underlying HuddleCluster instance (already configured).
-        channel_options:  Optional list of (key, value) grpc channel options,
-                          e.g. [("grpc.max_receive_message_length", 10 * 1024 * 1024)].
-        credentials:      Optional grpc.ChannelCredentials for TLS. If None,
-                          insecure channels are used.
-        connect_timeout:  Seconds to wait for channel readiness on first use.
-                          Default 5.0.
-    """
+    """A HuddleCluster wrapper that manages gRPC channels alongside server routing."""
 
     def __init__(
         self,
@@ -76,12 +34,10 @@ class GrpcCluster:
         self._channel_options = channel_options or []
         self._credentials     = credentials
         self._connect_timeout = connect_timeout
-        # {server_id: grpc.Channel}
         self._channels: dict  = {}
         self._lock            = __import__("threading").Lock()
 
     
-    # Lifecycle (delegates to underlying HuddleCluster)
     
 
     def start(self, rotation_interval_sec: float = 1.0) -> None:
@@ -100,27 +56,13 @@ class GrpcCluster:
         log.info("GrpcCluster stopped")
 
     
-    # Routing
     
 
     @contextmanager
     def get_channel(
         self, affinity_key: Optional[str] = None
     ) -> "Generator":
-        """
-        Context manager: pick a server and yield its gRPC channel.
-
-        Records latency automatically on exit (same as get_server_context).
-
-        Args:
-            affinity_key: Optional sticky-session key.
-
-        Example::
-
-            with cluster.get_channel() as channel:
-                stub = MyService.Stub(channel)
-                response = stub.GetUser(request)
-        """
+        """Context manager: pick a server and yield its gRPC channel."""
         server = self._cluster.get_server(affinity_key=affinity_key)
         if server is None:
             raise RuntimeError("No servers available in the gRPC cluster.")
@@ -143,17 +85,7 @@ class GrpcCluster:
             raise
 
     def channel_for(self, server) -> "grpc.Channel":
-        """
-        Return the gRPC channel for a specific server.
-
-        Creates the channel if it does not yet exist.
-
-        Args:
-            server: A Server object from get_server().
-
-        Returns:
-            A grpc.Channel object ready for stub creation.
-        """
+        """Return the gRPC channel for a specific server."""
         return self._ensure_channel(server)
 
     def get_server(self, affinity_key: Optional[str] = None):
@@ -161,7 +93,6 @@ class GrpcCluster:
         return self._cluster.get_server(affinity_key=affinity_key)
 
     
-    # Channel management
     def _ensure_channel(self, server) -> "grpc.Channel":
         """Return existing channel or create a new one for the server."""
         import grpc
@@ -203,7 +134,6 @@ class GrpcCluster:
             self._close_channel(sid)
 
     
-    # Inspection (delegates to underlying cluster)
     
 
     def all_servers(self):
@@ -236,7 +166,6 @@ class GrpcCluster:
         )
 
     
-    # Proxy remaining HuddleCluster attributes
     
 
     def __getattr__(self, name: str):
@@ -251,35 +180,7 @@ def create_grpc_cluster(
     connect_timeout:  float = 5.0,
     **cluster_kwargs,
 ) -> GrpcCluster:
-    """
-    Convenience factory for a thermal-aware gRPC cluster.
-
-    Args:
-        servers:         List of (id, host, port) or (id, host, port, weight) tuples.
-        channel_options: Optional gRPC channel options list.
-        credentials:     Optional grpc.ChannelCredentials for TLS.
-        connect_timeout: Channel connection timeout in seconds.
-        **cluster_kwargs: All HuddleCluster constructor kwargs (heat_threshold,
-                          state_file, alert_webhooks, etc.)
-
-    Returns:
-        A GrpcCluster instance (not yet started -- call .start() first).
-
-    Example::
-
-        cluster = create_grpc_cluster(
-            [("s1", "10.0.0.1", 50051), ("s2", "10.0.0.2", 50051)],
-            heat_threshold=0.6,
-            state_file="/var/lib/huddle/grpc_state.json",
-        )
-        cluster.start()
-
-        with cluster.get_channel() as ch:
-            stub = MyService.Stub(ch)
-            resp = stub.Ping(PingRequest())
-
-        cluster.stop()
-    """
+    """Convenience factory for a thermal-aware gRPC cluster."""
     from huddle_cluster import create_cluster as _create_cluster
 
     underlying = _create_cluster(servers, **cluster_kwargs)

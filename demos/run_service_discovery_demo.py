@@ -1,29 +1,11 @@
-"""
-Service discovery demo — interactive, with the built-in DNS responder
-enabled so you can actually `nslookup` a service name and get back
-real node IPs.
-
-Nodes and the services they advertise:
-  web-1   -> web
-  web-2   -> web, api
-  api-1   -> api
-  cache-1 -> cache
-
-Commands (type at the prompt):
-  kill <node_id>     stop heartbeating a node (goes dead after ~3s)
-  revive <node_id>   resume heartbeating
-  status             print current service -> alive-node mapping
-  quit
-
-Usage: python run_service_discovery_demo.py
-"""
+"""Service discovery demo - interactive, with the built-in DNS responder"""
 from huddle_cluster_pkg import MasterNode, ServiceDiscovery
 import threading
 import time
 
 discovery = ServiceDiscovery(
-    refresh_interval_sec=1.0,   # shortened for demo (default 5.0)
-    dns_port=8053,              # nonstandard port — no admin/root needed
+    refresh_interval_sec=1.0,
+    dns_port=8053,
     on_service_up=lambda name, nodes: print(f"\n[EVENT] service '{name}' UP ({len(nodes)} node(s))\n"),
     on_service_down=lambda name: print(f"\n[EVENT] service '{name}' DOWN (no alive nodes left)\n"),
 )

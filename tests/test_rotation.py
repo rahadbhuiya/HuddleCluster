@@ -1,20 +1,3 @@
-"""
-test_rotation.py — Unit tests for HuddleCluster rotation logic
-===============================================================
-Tests cover:
-  - Basic eviction (inner → outer) when temperature exceeds heat_threshold
-  - Basic pull (outer → inner) when temperature drops below cool_threshold
-  - Thundering-herd cap: at most 1/3 of inner evicted per cycle
-  - Flapping prevention: min_outer_dwell_sec honoured
-  - Rotation cooldown: a server isn't evicted twice too quickly
-  - Health-fail eviction: unhealthy server leaves inner immediately
-  - Emergency server fallback when inner ring is empty
-  - Manual force_evict
-  - NEW v1.1.0: record_latency() raises temperature
-  - NEW v1.1.0: get_server_context() records latency automatically
-  - NEW v1.1.0: ema_alpha tuning
-"""
-
 import time
 import unittest
 
@@ -26,9 +9,6 @@ from huddle_cluster import (
     ServerMetrics,
     create_cluster,
 )
-
-
-#  Helpers 
 
 
 def _make_server(sid: str, cpu: float = 0.0, healthy: bool = True) -> Server:
@@ -66,11 +46,8 @@ def _cluster(min_inner=2, max_inner=5, min_outer_dwell=0.0, rotation_cooldown=0.
         max_inner_size=max_inner,
         min_outer_dwell_sec=min_outer_dwell,
         rotation_cooldown_sec=rotation_cooldown,
-        circuit_breaker_threshold=1.0,   # disabled in unit tests (error_rate tests handled separately)
+        circuit_breaker_threshold=1.0,
     )
-
-
-#  Original Tests 
 
 
 class TestEvictionToOuter(unittest.TestCase):
@@ -252,9 +229,6 @@ class TestCreateCluster(unittest.TestCase):
         self.assertEqual(len(c.all_servers()), 6)
 
 
-#  NEW v1.1.0 Tests 
-
-
 class TestRecordLatency(unittest.TestCase):
     """record_latency() must update avg_response_ms and influence temperature."""
 
@@ -304,7 +278,6 @@ class TestRecordLatency(unittest.TestCase):
         c.add_server(extra,  force_inner=True)
         c.add_server(slow,   force_inner=True)
 
-        # Simulate fully overloaded server
         slow.metrics.cpu_usage    = 1.0
         slow.metrics.memory_usage = 1.0
         slow.metrics.error_rate   = 1.0

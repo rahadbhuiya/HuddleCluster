@@ -1,20 +1,5 @@
 """
-HuddleCluster - Real-Time Hardware Sensor Integration (CPU / GPU NVML)
-v4.25.0
-
-Reads physical silicon telemetry (CPU thermal zones, NVIDIA GPU NVML temperature,
-VRAM saturation, and compute load) and fuses hardware thermal metrics directly into
-the emperor penguin multi-ring eviction algorithm.
-
-New in v4.25.0:
-  - GPUSensorReader: dedicated multi-GPU reader class with per-device stats.
-  - Multi-GPU support: reads all available GPUs (not just index 0).
-  - gpu_count(): returns number of detected NVIDIA GPUs.
-  - get_gpu_summary(): aggregated stats across all GPUs (max temp, total VRAM, etc.).
-  - gpu_eviction_score(): single normalized [0,1] score fusing temp + VRAM + power.
-  - should_evict_for_gpu(): boolean guard — True when any GPU exceeds threshold.
-  - HardwareTelemetry gains gpu_count and gpu_eviction_score fields.
-  - HardwareTelemetryManager gains get_overheated_servers() helper.
+CPU thermal zone and NVIDIA NVML GPU telemetry readers.
 """
 
 from __future__ import annotations
@@ -31,30 +16,21 @@ from typing import Any, Dict, List, Optional
 log = logging.getLogger("HuddleCluster.HardwareSensors")
 
 
-
-# Telemetry dataclass
-
-
 @dataclass
 class HardwareTelemetry:
     server_id:          str
     timestamp:          float
-    cpu_temp_c:         float = 45.0   # Celsius
-    cpu_util_pct:       float = 0.0    # 0.0 – 100.0 %
-    gpu_temp_c:         Optional[float] = None   # Hottest GPU (Celsius)
-    gpu_util_pct:       Optional[float] = None   # Busiest GPU utilization
+    cpu_temp_c:         float = 45.0
+    cpu_util_pct:       float = 0.0
+    gpu_temp_c:         Optional[float] = None
+    gpu_util_pct:       Optional[float] = None
     vram_used_mb:       Optional[float] = None
     vram_total_mb:      Optional[float] = None
-    vram_usage_ratio:   float = 0.0    # 0.0 – 1.0
+    vram_usage_ratio:   float = 0.0
     power_draw_w:       Optional[float] = None
-    thermal_stress:     float = 0.0    # Normalized 0.0 – 1.0 composite score
-    # New in v4.25.0
-    gpu_count:          int   = 0      # Number of NVIDIA GPUs detected
-    gpu_eviction_score: float = 0.0    # GPU-only eviction pressure score [0,1]
-
-
-
-# GPUSensorReader  (new in v4.25.0)
+    thermal_stress:     float = 0.0
+    gpu_count:          int   = 0
+    gpu_eviction_score: float = 0.0
 
 
 @dataclass
@@ -71,15 +47,7 @@ class _GPUDeviceStats:
 
 
 class GPUSensorReader:
-    """
-    Dedicated multi-GPU reader that queries every detected NVIDIA GPU.
-
-    Uses pynvml when available, falls back to nvidia-smi CSV output.
-    All methods are safe to call on non-GPU or non-Linux hosts — they
-    return empty lists / zero values instead of raising.
-
-    New in v4.25.0.
-    """
+    """Dedicated multi-GPU reader that queries every detected NVIDIA GPU."""
 
     def __init__(
         self,
@@ -87,15 +55,7 @@ class GPUSensorReader:
         vram_evict_ratio: float = 0.90,
         power_evict_w: Optional[float] = None,
     ) -> None:
-        """
-        Args:
-            gpu_throttle_temp_c: Temperature (°C) above which a GPU is
-                considered overheated.  Default 82 °C.
-            vram_evict_ratio:    VRAM utilization fraction above which a GPU
-                is considered memory-saturated.  Default 0.90 (90 %).
-            power_evict_w:       Optional watt ceiling.  When set, exceeding
-                this triggers the eviction flag.  Default None (disabled).
-        """
+        """Args:"""
         self.gpu_throttle_c   = gpu_throttle_temp_c
         self.vram_evict_ratio = vram_evict_ratio
         self.power_evict_w    = power_evict_w
@@ -103,7 +63,6 @@ class GPUSensorReader:
         self._init_nvml()
 
     
-    # Initialisation
     
 
     def _init_nvml(self) -> None:
@@ -117,7 +76,6 @@ class GPUSensorReader:
             self._nvml_ok = False
 
     
-    # Public API
     
 
     def gpu_count(self) -> int:
@@ -131,13 +89,7 @@ class GPUSensorReader:
         return self._smi_gpu_count()
 
     def read_all_gpus(self) -> List[_GPUDeviceStats]:
-        """
-        Read per-device stats for every detected GPU.
-
-        Returns:
-            List of :class:`_GPUDeviceStats`, one per GPU, ordered by index.
-            Empty list when no GPU is available.
-        """
+        """Read per-device stats for every detected GPU."""
         if self._nvml_ok:
             devices = self._read_nvml_all()
             if devices:
@@ -145,23 +97,7 @@ class GPUSensorReader:
         return self._read_smi_all()
 
     def get_gpu_summary(self) -> Dict[str, Any]:
-        """
-        Aggregate per-device readings into a cluster-friendly summary dict.
-
-        Returns::
-
-            {
-                "gpu_count":        2,
-                "max_temp_c":       79.0,
-                "avg_temp_c":       71.5,
-                "max_util_pct":     94.0,
-                "total_vram_mb":    16384.0,
-                "used_vram_mb":     13107.2,
-                "max_vram_ratio":   0.90,
-                "total_power_w":    210.5,
-                "devices":          [ {...}, ... ],
-            }
-        """
+        """Aggregate per-device readings into a cluster-friendly summary dict."""
         devices = self.read_all_gpus()
         if not devices:
             return {
@@ -208,20 +144,7 @@ class GPUSensorReader:
         }
 
     def gpu_eviction_score(self) -> float:
-        """
-        Return a single normalized [0.0, 1.0] eviction-pressure score that
-        fuses the worst-case temperature, VRAM saturation, and power draw
-        across all GPUs.
-
-        Score components (applied to the hottest / most-loaded device):
-          - 50 % GPU temperature normalized against throttle threshold
-          - 35 % VRAM usage ratio
-          - 15 % power draw (if data available, otherwise weight shifted to temp)
-
-        Returns:
-            0.0  — no GPU or all GPUs completely idle / cool.
-            1.0  — GPU at or beyond throttle threshold with VRAM fully saturated.
-        """
+        """Return a single normalized [0.0, 1.0] eviction-pressure score that fuses the worst-case temperature, VRAM saturation, and power draw across all GPUs."""
         devices = self.read_all_gpus()
         if not devices:
             return 0.0
@@ -242,14 +165,7 @@ class GPUSensorReader:
         return round(max(scores), 4)
 
     def should_evict_for_gpu(self) -> bool:
-        """
-        Return True when any GPU exceeds the temperature OR VRAM threshold,
-        indicating the host should be rotated to the outer cooling ring.
-
-        Returns:
-            True  if eviction is recommended due to GPU thermal / VRAM pressure.
-            False if all GPUs are within safe operating limits.
-        """
+        """Return True when any GPU exceeds the temperature OR VRAM threshold, indicating the host should be rotated to the outer cooling ring."""
         devices = self.read_all_gpus()
         for d in devices:
             if d.temp_c >= self.gpu_throttle_c:
@@ -261,7 +177,6 @@ class GPUSensorReader:
         return False
 
     
-    # NVML backend
     
 
     def _read_nvml_all(self) -> List[_GPUDeviceStats]:
@@ -304,7 +219,6 @@ class GPUSensorReader:
             return []
 
     
-    # nvidia-smi fallback backend
     
 
     def _smi_gpu_count(self) -> int:
@@ -362,10 +276,6 @@ class GPUSensorReader:
         except Exception as exc:
             log.debug("nvidia-smi read failed: %s", exc)
             return []
-
-
-
-# HardwareSensorReader  (CPU + single-GPU — unchanged API, updated internals)
 
 
 class HardwareSensorReader:
@@ -449,18 +359,8 @@ class HardwareSensorReader:
         return round(cpu_score, 4)
 
 
-
-# HardwareTelemetryManager
-
-
 class HardwareTelemetryManager:
-    """
-    Maintains per-server hardware telemetry table and computes fused thermal adjustments.
-
-    New in v4.25.0:
-        - get_overheated_servers(): returns list of server IDs whose GPU eviction
-          score exceeds a given threshold.
-    """
+    """Maintains per-server hardware telemetry table and computes fused thermal adjustments."""
 
     def __init__(
         self,
@@ -480,7 +380,6 @@ class HardwareTelemetryManager:
         self._total_updates: int                  = 0
 
     
-    # Ingestion
     
 
     def record_telemetry(
@@ -534,7 +433,6 @@ class HardwareTelemetryManager:
         return data
 
     
-    # Fusion & query
     
 
     def fuse_temperature(self, server_id: str, latency_temp: float) -> float:
@@ -560,25 +458,7 @@ class HardwareTelemetryManager:
             return self._telemetry_map.get(server_id)
 
     def get_overheated_servers(self, gpu_score_threshold: float = 0.75) -> List[str]:
-        """
-        Return a list of server IDs whose GPU eviction score exceeds the threshold.
-
-        Use this to proactively rotate GPU-heavy servers to the outer ring before
-        latency spikes appear.
-
-        Args:
-            gpu_score_threshold: Eviction score above which a server is considered
-                overheated.  Default 0.75.
-
-        Returns:
-            List of server_id strings (may be empty).
-
-        Example::
-
-            hot = manager.get_overheated_servers(threshold=0.80)
-            for sid in hot:
-                cluster.force_evict(sid)
-        """
+        """Return a list of server IDs whose GPU eviction score exceeds the threshold."""
         with self._lock:
             return [
                 sid
@@ -587,7 +467,6 @@ class HardwareTelemetryManager:
             ]
 
     
-    # Diagnostics
     
 
     def telemetry_status(self) -> Dict[str, Any]:

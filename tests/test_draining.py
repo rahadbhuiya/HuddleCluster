@@ -1,27 +1,3 @@
-"""
-Tests for WebSocket / long-connection draining (v1.4.0).
-
-Covers:
-  - Position.DRAINING exists in enum
-  - ws_connection() increments and decrements active_connections
-  - ws_open() increments active_connections
-  - ws_close() decrements active_connections and clamps at 0
-  - ws_close() double-close does not go negative
-  - Eviction with no open connections -> immediate outer ring (no drain)
-  - Eviction with open connections and drain disabled -> immediate outer ring
-  - Eviction with open connections and drain enabled -> DRAINING state
-  - Draining server not returned by get_server()
-  - Draining server included in all_servers()
-  - Draining server included in draining_servers()
-  - After connections close -> server moves to outer ring
-  - After drain timeout -> server moves to outer ring even with open connections
-  - _check_draining_servers() handles empty draining dict
-  - health_report() includes draining_ring section
-  - Draining server position is DRAINING
-  - force_evict with open connections and drain enabled -> draining
-  - Thread safety: concurrent ws_open/ws_close
-"""
-
 import collections
 import time
 import threading
@@ -106,7 +82,7 @@ class TestWsOpenClose(unittest.TestCase):
 
     def test_ws_close_clamps_at_zero(self):
         self.server.metrics.active_connections = 0
-        self.cluster.ws_close(self.server)  # double-close -- must not go negative
+        self.cluster.ws_close(self.server)
         self.assertEqual(self.server.metrics.active_connections, 0)
 
     def test_ws_close_does_not_go_negative(self):
@@ -119,7 +95,6 @@ class TestImmediateEvictionWithoutDrain(unittest.TestCase):
     """When drain is disabled or no connections, eviction is immediate."""
 
     def setUp(self):
-        # drain disabled (default)
         self.cluster = create_cluster([
             ("s1", "127.0.0.1", 8001),
             ("s2", "127.0.0.1", 8002),
@@ -131,9 +106,8 @@ class TestImmediateEvictionWithoutDrain(unittest.TestCase):
 
     def test_no_drain_when_disabled(self):
         s = self.cluster.inner_servers()[0]
-        s.metrics.active_connections = 5  # open connections
+        s.metrics.active_connections = 5
         self.cluster.force_evict(s.id)
-        # With drain disabled, server goes directly to outer ring
         self.assertEqual(s.position, Position.OUTER)
         self.assertNotIn(s.id, self.cluster._draining_servers)
 
@@ -145,7 +119,7 @@ class TestImmediateEvictionWithoutDrain(unittest.TestCase):
         cluster.start()
         try:
             s = cluster.inner_servers()[0]
-            s.metrics.active_connections = 0  # no connections
+            s.metrics.active_connections = 0
             cluster.force_evict(s.id)
             self.assertEqual(s.position, Position.OUTER)
             self.assertNotIn(s.id, cluster._draining_servers)
@@ -208,7 +182,6 @@ class TestDraining(unittest.TestCase):
         s = self.cluster.inner_servers()[0]
         self.cluster.ws_open(s)
         self.cluster.force_evict(s.id)
-        # Remaining inner server should be returned, never the draining one
         for _ in range(20):
             picked = self.cluster.get_server()
             if picked:
@@ -220,11 +193,9 @@ class TestDraining(unittest.TestCase):
         self.cluster.force_evict(s.id)
         self.assertEqual(s.position, Position.DRAINING)
 
-        # Close connection
         self.cluster.ws_close(s)
         self.assertEqual(s.metrics.active_connections, 0)
 
-        # Trigger drain check
         with self.cluster._lock:
             self.cluster._check_draining_servers()
 
@@ -234,7 +205,7 @@ class TestDraining(unittest.TestCase):
     def test_moves_to_outer_on_timeout(self):
         cluster = create_cluster(
             [("s1", "127.0.0.1", 8001), ("s2", "127.0.0.1", 8002)],
-            ws_drain_timeout_sec=0.05,  # 50ms timeout
+            ws_drain_timeout_sec=0.05,
         )
         cluster.start()
         try:
@@ -243,7 +214,6 @@ class TestDraining(unittest.TestCase):
             cluster.force_evict(s.id)
             self.assertEqual(s.position, Position.DRAINING)
 
-            # Wait for timeout to elapse
             time.sleep(0.15)
 
             with cluster._lock:
@@ -271,7 +241,7 @@ class TestDrainCheckEmpty(unittest.TestCase):
     def test_no_crash_when_empty(self):
         self.assertEqual(self.cluster._draining_servers, {})
         with self.cluster._lock:
-            self.cluster._check_draining_servers()  # must not raise
+            self.cluster._check_draining_servers()
 
 
 class TestHealthReport(unittest.TestCase):
@@ -355,7 +325,6 @@ class TestThreadSafety(unittest.TestCase):
             t.join()
 
         self.assertEqual(errors, [], f"Thread errors: {errors}")
-        # After all threads finish, connections must be back to 0
         self.assertEqual(s.metrics.active_connections, 0)
 
 

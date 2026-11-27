@@ -1,28 +1,3 @@
-"""
-Tests for canary / rolling deploy traffic ramps (v1.4.0).
-
-Covers:
-  - TrafficRamp.current_weight() linear interpolation
-  - TrafficRamp.progress() returns correct fraction
-  - TrafficRamp.is_complete() fires at ramp_sec
-  - TrafficRamp.to_dict() returns expected keys
-  - start_traffic_ramp() raises ValueError for unknown server
-  - start_traffic_ramp() raises ValueError for bad weights
-  - start_traffic_ramp() returns TrafficRamp with correct fields
-  - stop_traffic_ramp() removes ramp and sets target weight
-  - stop_traffic_ramp() returns False for unknown server
-  - canary_status() returns list of ramp dicts
-  - canary_status() empty when no ramps active
-  - _weighted_select() returns server proportional to weight
-  - Canary server receives ~correct fraction of traffic
-  - Full-weight server receives more traffic than canary
-  - Round-robin resumes after ramp completes
-  - _update_ramps() removes completed ramps and sets server weight
-  - health_report() includes canary_ramps
-  - Multiple concurrent ramps tracked independently
-  - Thread safety: concurrent start/stop ramp calls
-"""
-
 import collections
 import statistics
 import threading
@@ -248,15 +223,12 @@ class TestWeightedRouting(unittest.TestCase):
         return counts
 
     def test_canary_gets_less_traffic(self):
-        # s1 = canary at 10% weight, s2 = normal at 100% weight
-        # Expected: s1 gets ~9% (10/(10+100)) of requests
         self.cluster.start_traffic_ramp(
             "s1", initial_weight=0.1, target_weight=1.0, ramp_sec=3600.0
         )
         counts = self._route_n(2000)
         total = sum(counts.values())
         s1_fraction = counts["s1"] / total
-        # s1 should get roughly 10/(10+100) ≈ 9% ±5%
         self.assertLess(s1_fraction, 0.25,
                         f"Canary got too much traffic: {s1_fraction:.2%}")
         self.assertGreater(s1_fraction, 0.01,
@@ -267,11 +239,9 @@ class TestWeightedRouting(unittest.TestCase):
             "s1", initial_weight=0.1, target_weight=1.0, ramp_sec=3600.0
         )
         counts = self._route_n(2000)
-        # s2 (weight=1.0) should get much more than s1 (weight=0.1)
         self.assertGreater(counts["s2"], counts["s1"])
 
     def test_equal_weights_roughly_equal(self):
-        # No ramp -- both servers same weight, expect ~50/50
         counts = self._route_n(2000)
         total = sum(counts.values())
         for sid in ("s1", "s2"):
@@ -286,7 +256,6 @@ class TestWeightedRouting(unittest.TestCase):
             "s1", initial_weight=0.05, target_weight=1.0, ramp_sec=3600.0
         )
         counts = self._route_n(3000)
-        # Both servers must receive at least some traffic
         self.assertGreater(counts["s1"], 0)
         self.assertGreater(counts["s2"], 0)
 
@@ -305,13 +274,12 @@ class TestUpdateRamps(unittest.TestCase):
         self.cluster.stop()
 
     def test_completed_ramp_removed(self):
-        # Create a ramp that is already complete (offset past ramp_sec)
         ramp = TrafficRamp(
             server_id="s1",
             start_weight=0.1,
             target_weight=1.0,
             ramp_sec=1.0,
-            start_time=time.monotonic() - 999.0,  # way past completion
+            start_time=time.monotonic() - 999.0,
         )
         self.cluster._ramps["s1"] = ramp
         with self.cluster._lock:
@@ -341,10 +309,9 @@ class TestUpdateRamps(unittest.TestCase):
     def test_no_crash_when_no_ramps(self):
         self.assertEqual(self.cluster._ramps, {})
         with self.cluster._lock:
-            self.cluster._update_ramps()  # must not raise
+            self.cluster._update_ramps()
 
     def test_round_robin_after_ramp_complete(self):
-        # With ramp complete, _ramps should be empty -> round-robin resumes
         ramp = TrafficRamp(
             server_id="s1",
             start_weight=0.1,

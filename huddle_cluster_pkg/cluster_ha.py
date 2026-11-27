@@ -1,38 +1,5 @@
 """
-HuddleCluster — Cluster High Availability (Raft-based)
-=========================================================
-Adds leader-election and state-replication to MasterNode so the cluster
-coordinator has no single point of failure.
-
-Architecture
-------------
-Each ``ClusterHA`` wraps a ``MasterNode`` and communicates with peer
-``ClusterHA`` instances over HTTP.  The Raft protocol drives leader
-election; the elected leader accepts all writes and periodically pushes
-state snapshots to followers.  Followers serve read requests from their
-local cache and redirect write requests to the leader (``HTTP 307``).
-
-Raft roles
-----------
-``follower``  — initial state; waits for leader heartbeats.
-``candidate`` — no heartbeat received within election timeout; starts
-               a new election.
-``leader``    — won a majority vote; sends periodic heartbeats and state
-               snapshots to followers.
-
-REST endpoints (mounted by MasterNode when ``ha=ClusterHA(...)`` is set):
-
-    GET  /v1/ha/status         → role, term, leader, peers
-    POST /v1/ha/vote           → RequestVote RPC (Raft)
-    POST /v1/ha/sync           → AppendEntries / state snapshot from leader
-
-Writes (join, heartbeat, leave, rollout/start …) on a follower return
-``HTTP 307`` with ``X-Leader-URL`` header and a JSON body containing
-``"leader_url"`` so clients can retry against the leader automatically.
-
-Author : Rahad Bhuiya
-Version: 3.4.0
-License: MIT
+Raft-based leader election and state replication for MasterNode high availability.
 """
 
 from __future__ import annotations
@@ -50,12 +17,10 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-#  Raft constants 
 FOLLOWER  = "follower"
 CANDIDATE = "candidate"
 LEADER    = "leader"
 
-#  Partition & Split-brain states (v4.27.0) 
 PARTITION_HEALTHY           = "healthy"
 PARTITION_MAJORITY_ACTIVE   = "majority_active"
 PARTITION_ISOLATED_MINORITY = "isolated_minority"
@@ -63,20 +28,7 @@ PARTITION_HEALING           = "healing"
 
 
 class ClusterHA:
-    """
-    Simplified Raft HA layer with Split-Brain Detection & Auto-Healing (v4.27.0).
-    Attach to a MasterNode::
-
-        from huddle_cluster_pkg import MasterNode
-        from huddle_cluster_pkg.cluster_ha import ClusterHA
-
-        ha = ClusterHA(
-            node_id="master-1",
-            peers=["http://master-2:7071", "http://master-3:7072"],
-        )
-        master = MasterNode(port=7070, ha=ha)
-        master.start()
-    """
+    """Simplified Raft HA layer with Split-Brain Detection & Auto-Healing. Attach to a MasterNode::"""
 
     def __init__(
         self,
@@ -90,37 +42,7 @@ class ClusterHA:
         quorum_timeout_sec: Optional[float] = None,
         auto_heal_enabled: bool = True,
     ) -> None:
-        """
-        Args:
-            node_id:                Unique identifier for this HA node (used
-                                    in vote RPCs and leader tracking).
-            peers:                  Base URLs of the other HA-enabled masters,
-                                    e.g. ``["http://host2:7071", "http://host3:7072"]``.
-                                    Can be empty (standalone mode — always leader).
-            election_timeout_sec:   Follower/candidate election timeout base.
-                                    Actual timeout is randomised in
-                                    [timeout, 2×timeout] to avoid split votes.
-            heartbeat_interval_sec: How often the leader sends heartbeat RPCs.
-            sync_interval_sec:      How often the leader pushes full state
-                                    snapshots to followers.
-            request_timeout_sec:    HTTP timeout for peer RPC calls.
-            state_file:             Path to persist Raft term/voted_for
-                                    across restarts (atomic write, same
-                                    pattern as HuddleCluster.save_state()).
-                                    Without this, term/voted_for are
-                                    in-memory only — a restarted node can
-                                    revote in a term it already voted in,
-                                    which is a real (if narrow) Raft safety
-                                    violation. Strongly recommended for any
-                                    production HA deployment.
-            quorum_timeout_sec:     Max elapsed time leader may run without a
-                                    confirmed peer quorum before entering
-                                    read-only split-brain guard. Defaults to
-                                    1.5 * election_timeout_sec.
-            auto_heal_enabled:      When True, nodes in partition/read-only mode
-                                    automatically heal and resume when quorum or
-                                    majority leader connectivity returns.
-        """
+        """Args:"""
         self._id               = node_id
         self._peers            = list(peers or [])
         self._base_timeout     = election_timeout_sec
@@ -130,7 +52,6 @@ class ClusterHA:
         self._state_file       = state_file
         self._state_write_lock = threading.Lock()
 
-        #  Raft persistent state 
         self._term             = 0
         self._voted_for: Optional[str] = None
         self._role             = FOLLOWER
@@ -138,7 +59,6 @@ class ClusterHA:
         self._leader_url: Optional[str] = None
         self._votes_received: set = set()
 
-        #  Split-Brain & Partition State (v4.27.0) 
         self._quorum_timeout_sec = (
             quorum_timeout_sec
             if quorum_timeout_sec is not None
@@ -157,11 +77,9 @@ class ClusterHA:
         if self._state_file:
             self._load_persisted_state()
 
-        #  Timing 
         self._last_hb          = time.time()
         self._election_timeout = self._new_timeout()
 
-        #  Shared state 
         self._lock     = threading.RLock()
         self._running  = False
         self._master: Optional[Any] = None
@@ -171,7 +89,6 @@ class ClusterHA:
         self._sync_thread:      Optional[threading.Thread] = None
 
     
-    # Lifecycle
     
 
     def attach(self, master: Any, self_url: str) -> None:
@@ -199,7 +116,6 @@ class ClusterHA:
         for t in (self._election_thread, self._heartbeat_thread, self._sync_thread):
             t.start()
 
-        # Solo node — no peers — immediately becomes leader
         if not self._peers:
             self._become_leader()
 
@@ -212,7 +128,6 @@ class ClusterHA:
         self._running = False
 
     
-    # Persistence — Raft term/voted_for survive a process restart
     
 
     def _load_persisted_state(self) -> None:
@@ -226,7 +141,7 @@ class ClusterHA:
                 self._id, self._state_file, self._term, self._voted_for,
             )
         except FileNotFoundError:
-            pass   # first run — nothing to restore
+            pass
         except (json.JSONDecodeError, ValueError, OSError) as e:
             logger.warning(
                 "HA '%s': could not read state_file %s (%s) — "
@@ -271,26 +186,16 @@ class ClusterHA:
                         pass
 
     
-    # Public read-only state
     
 
     def is_leader(self) -> bool:
         with self._lock:
-            # If in read-only mode or split-brain detected, refuse leader authority
             if self._readonly or self._split_brain_detected:
                 return False
             return self._role == LEADER
 
     def is_ready(self) -> bool:
-        """Readiness predicate for cloud probes and load balancers.
-        Returns True if:
-          - Node is LEADER (actively serving and coordinating)
-          - Node is FOLLOWER and has identified an active leader
-          - Standalone node (no peers)
-        Returns False if:
-          - CANDIDATE (election in progress) or uncoordinated FOLLOWER
-          - Node is in read-only mode or isolated minority partition
-        """
+        """Readiness predicate for cloud probes and load balancers. Returns True if: - Node is LEADER (actively serving and coordinating)"""
         with self._lock:
             if not self._running:
                 return False
@@ -325,7 +230,6 @@ class ClusterHA:
             needed = (len(self._peers) + 1) // 2 + 1
             if self._role == LEADER:
                 return (len(self._active_peers) + 1) >= needed
-            # For follower: has active leader within timeout and not marked isolated
             recent_hb = (time.time() - self._last_hb) <= (self._base_timeout * 2)
             return (self._leader_id is not None) and recent_hb and (not self._readonly)
 
@@ -394,7 +298,6 @@ class ClusterHA:
                 return False
             if not (self._readonly or self._split_brain_detected):
                 return True
-            # If standalone or connected to a legitimate leader
             if not self._peers or (self._leader_id is not None and (time.time() - self._last_hb <= self._base_timeout * 2)):
                 self._trigger_auto_heal("leader_heartbeat_verified")
                 return True
@@ -445,7 +348,6 @@ class ClusterHA:
             }
 
     
-    # Raft RPCs (called via HTTP endpoints on the master)
     
 
     def handle_vote_request(
@@ -459,7 +361,6 @@ class ClusterHA:
             if candidate_term > self._term:
                 self._step_down(candidate_term)
 
-            # Grant vote if we haven't voted yet (or voted for this candidate)
             can_vote = (
                 self._voted_for is None
                 or self._voted_for == candidate_id
@@ -493,7 +394,6 @@ class ClusterHA:
             self._role       = FOLLOWER
             self._reset_timeout()
 
-            # Auto-heal from partition/read-only mode when reconnected to legitimate leader
             if self._auto_heal_enabled and (self._readonly or self._split_brain_detected):
                 self._trigger_auto_heal("reconnected_to_leader", leader_id)
 
@@ -503,7 +403,6 @@ class ClusterHA:
         return {"success": True, "term": term}
 
     
-    # Snapshot application (state replication from leader)
     
 
     def _apply_snapshot(self, snapshot: Dict) -> None:
@@ -524,7 +423,6 @@ class ClusterHA:
                     heartbeat_count = nd.get("heartbeat_count", 0),
                     death_count     = nd.get("death_count", 0),
                 )
-                # Preserve timing fields if available
                 if "last_heartbeat" in nd:
                     rec.last_heartbeat = nd["last_heartbeat"]
                 if "joined_at" in nd:
@@ -550,7 +448,6 @@ class ClusterHA:
             }
 
     
-    # Election loop
     
 
     def _election_loop(self) -> None:
@@ -564,7 +461,6 @@ class ClusterHA:
             if role == FOLLOWER and elapsed > timeout:
                 self._start_election()
             elif role == CANDIDATE and elapsed > timeout:
-                # Split vote / no quorum — try again
                 self._start_election()
 
     def _start_election(self) -> None:
@@ -573,7 +469,7 @@ class ClusterHA:
             self._role         = CANDIDATE
             self._voted_for    = self._id
             self._persist()
-            self._votes_received = {self._id}   # vote for self
+            self._votes_received = {self._id}
             self._leader_id   = None
             self._leader_url  = None
             self._reset_timeout()
@@ -585,8 +481,8 @@ class ClusterHA:
             self._id, term, len(candidates),
         )
 
-        votes   = 1   # self-vote
-        needed  = (len(self._peers) + 1) // 2 + 1   # majority of cluster
+        votes   = 1
+        needed  = (len(self._peers) + 1) // 2 + 1
 
         for peer_url in candidates:
             try:
@@ -601,7 +497,7 @@ class ClusterHA:
                 if resp.get("vote_granted"):
                     votes += 1
             except Exception:
-                pass   # peer unreachable — treat as no-vote
+                pass
 
         if votes >= needed:
             self._become_leader()
@@ -620,11 +516,6 @@ class ClusterHA:
         logger.info(
             "HA '%s': became LEADER for term %d", self._id, self._term
         )
-        # Push state immediately rather than waiting for the next
-        # _sync_loop tick — otherwise a freshly-elected leader that
-        # crashes within sync_interval_sec could hand leadership to a
-        # follower still holding stale state (a real, if narrow,
-        # leader-completeness gap in this snapshot-replication model).
         snapshot = self._build_snapshot()
         for peer_url in self._peers:
             try:
@@ -638,10 +529,9 @@ class ClusterHA:
                     },
                 )
             except Exception:
-                pass   # peer unreachable — regular _sync_loop will retry
+                pass
 
 
-    # Heartbeat loop (leader only)
     
 
     def _heartbeat_loop(self) -> None:
@@ -674,18 +564,17 @@ class ClusterHA:
                     if resp.get("success"):
                         active_in_round.add(peer_url)
                 except Exception:
-                    pass   # peer unreachable
+                    pass
 
             if stepped_down:
                 continue
 
-            # Quorum & Split-Brain Evaluation (v4.27.0)
             with self._lock:
                 if self._role != LEADER:
                     continue
                 self._active_peers = active_in_round
                 needed = (len(self._peers) + 1) // 2 + 1
-                total_reachable = len(active_in_round) + 1  # includes self
+                total_reachable = len(active_in_round) + 1
 
                 if total_reachable >= needed:
                     self._last_quorum_time = time.time()
@@ -698,7 +587,6 @@ class ClusterHA:
                             else PARTITION_MAJORITY_ACTIVE
                         )
                 else:
-                    # Minority partition! Check quorum timeout
                     elapsed = time.time() - self._last_quorum_time
                     if elapsed >= self._quorum_timeout_sec:
                         self._split_brain_count += 1
@@ -707,7 +595,6 @@ class ClusterHA:
                         )
 
     
-    # State-sync loop (leader only)
     
 
     def _sync_loop(self) -> None:
@@ -733,10 +620,9 @@ class ClusterHA:
                         },
                     )
                 except Exception:
-                    pass   # peer unreachable — they'll catch up later
+                    pass
 
     
-    # Internal helpers
     
 
     def _step_down(self, new_term: int) -> None:

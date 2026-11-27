@@ -1,5 +1,5 @@
 """
-Tests for Real-time Web Dashboard (v1.4.0).
+Tests for Real-time Web Dashboard.
 """
 
 import json
@@ -38,7 +38,7 @@ class TestDashboardLifecycle(unittest.TestCase):
             self.cluster.serve_dashboard(port=0)
 
     def test_stop_safe_when_not_running(self):
-        self.cluster.stop_dashboard()  # must not raise
+        self.cluster.stop_dashboard()
 
     def test_stop_shuts_down(self):
         self.cluster.serve_dashboard(port=0)
@@ -137,7 +137,6 @@ class TestSSEStream(unittest.TestCase):
     def test_stream_content_type(self):
         url = f"http://127.0.0.1:{self.port}/dashboard/stream"
         req = urllib.request.Request(url)
-        # Read just the headers by opening with a very short timeout
         import socket as _sock
         s = _sock.create_connection(("127.0.0.1", self.port), timeout=2.0)
         s.sendall(b"GET /dashboard/stream HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
@@ -184,7 +183,6 @@ class TestSSEStream(unittest.TestCase):
         finally:
             s.close()
 
-        # Extract the first data: ... line after headers
         body_start = received.find(b"\r\n\r\n")
         body = received[body_start + 4:]
         for line in body.decode(errors="ignore").splitlines():

@@ -16,10 +16,6 @@ from huddle_cluster_pkg.cluster_circuit_breaker import (
 )
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -59,7 +55,7 @@ def _heartbeat_with_metrics(port, node_id, error_rate):
 def _make_breaker(**kwargs) -> ClusterCircuitBreaker:
     defaults = dict(
         trip_threshold=0.5,
-        reset_timeout_sec=60,     # long — prevent auto half-open in tests
+        reset_timeout_sec=60,
         check_interval_sec=0.1,
     )
     defaults.update(kwargs)
@@ -77,10 +73,6 @@ def _make_master(breaker=None, scheduler=None, timeout=60):
     m.start()
     time.sleep(0.1)
     return m
-
-
-
-# Unit tests: constructor & validation
 
 
 class TestCircuitBreakerInit:
@@ -104,10 +96,6 @@ class TestCircuitBreakerInit:
     def test_all_states_empty_initially(self):
         b = ClusterCircuitBreaker()
         assert b.all_states() == []
-
-
-
-# Unit tests: evaluate() logic via _evaluate() and direct state mutation
 
 
 class TestBreakerEvaluation:
@@ -176,10 +164,10 @@ class TestBreakerEvaluation:
         try:
             _join(m.port, "recover-node")
             _heartbeat_with_metrics(m.port, "recover-node", error_rate=0.9)
-            time.sleep(0.4)   # trip
+            time.sleep(0.4)
             assert b.is_open("recover-node") is True
             _heartbeat_with_metrics(m.port, "recover-node", error_rate=0.1)
-            time.sleep(0.4)   # recover
+            time.sleep(0.4)
             assert b.is_open("recover-node") is False
             assert "recover-node" in reset_events
         finally:
@@ -191,8 +179,8 @@ class TestBreakerEvaluation:
         try:
             _join(m.port, "halfopen-node")
             _heartbeat_with_metrics(m.port, "halfopen-node", error_rate=0.9)
-            time.sleep(0.4)   # trip
-            time.sleep(0.5)   # wait for reset timeout → half_open
+            time.sleep(0.4)
+            time.sleep(0.5)
             state = b.state_for("halfopen-node")
             assert state["state"] in (HALF_OPEN, CLOSED)
         finally:
@@ -207,10 +195,6 @@ class TestBreakerEvaluation:
             assert b.state_for("count-node")["trip_count"] >= 1
         finally:
             m.stop()
-
-
-
-# Unit tests: manual reset
 
 
 class TestManualReset:
@@ -251,13 +235,9 @@ class TestManualReset:
             _join(m.port, "already-ok")
             _heartbeat_with_metrics(m.port, "already-ok", error_rate=0.1)
             time.sleep(0.4)
-            assert b.reset("already-ok") is True   # already CLOSED
+            assert b.reset("already-ok") is True
         finally:
             m.stop()
-
-
-
-# Integration tests: scheduler exclusion
 
 
 class TestSchedulerExclusion:
@@ -269,7 +249,7 @@ class TestSchedulerExclusion:
             _join(m.port, "healthy", p=9810)
             _join(m.port, "sick", p=9811)
             _heartbeat_with_metrics(m.port, "sick", error_rate=0.9)
-            time.sleep(0.4)   # breaker trips for "sick"
+            time.sleep(0.4)
             picks = {scheduler.pick(m.nodes())["node_id"] for _ in range(10)}
             assert "sick" not in picks
             assert "healthy" in picks
@@ -299,10 +279,6 @@ class TestSchedulerExclusion:
         scheduler = ClusterScheduler()
         stats = scheduler.scheduler_stats()
         assert stats["circuit_breaker"] == "disabled"
-
-
-
-# Integration tests: HTTP endpoints
 
 
 class TestCircuitBreakerHttp:

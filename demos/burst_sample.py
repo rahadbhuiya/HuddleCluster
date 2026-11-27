@@ -1,19 +1,4 @@
-"""
-Fires a burst of scheduler.pick() calls at the rate limiter demo master
-CONCURRENTLY (25 threads at once) — more than the total token capacity
-(15) — to show some getting rejected, then waits and shows the buckets
-refilling.
-
-Concurrent, not sequential: with sequential calls, if each individual
-HTTP round-trip takes long enough (e.g. due to local network/AV
-overhead on some machines), the token bucket can refill between calls
-faster than you're consuming it, and you'd never see a rejection even
-though the limiter is working correctly — that's a timing artifact of
-the test, not a bug in the limiter. Firing all requests at once removes
-that dependency on per-request latency.
-
-Usage: python burst_sample.py   (run while run_rate_limiter_demo.py is up)
-"""
+"""Fires a burst of scheduler.pick() calls at the rate limiter demo master"""
 import json
 import threading
 import time

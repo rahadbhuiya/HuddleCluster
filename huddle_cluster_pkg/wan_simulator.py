@@ -1,21 +1,5 @@
 """
-HuddleCluster — WAN Latency & Network Jitter Simulator
-======================================================
-v4.26.0
-
-Provides high-fidelity wide-area network (WAN) simulation for cross-region
-consensus and cluster orchestration. Simulates realistic inter-datacenter
-transmissions with configurable latency profiles, statistical jitter
-(Gaussian or uniform), stochastic packet drop, bandwidth choking, and
-data corruption.
-
-Used to test and harden Raft leader election (ClusterHA), multi-region
-gossip (MultiRegionManager), and dynamic failover under degraded network
-conditions (NLnet Milestone 2).
-
-Author : Rahad Bhuiya
-Version: 4.26.0
-License: MIT
+WAN latency, jitter, packet-drop, and bandwidth simulator for multi-region testing.
 """
 
 from __future__ import annotations
@@ -33,10 +17,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 logger = logging.getLogger("HuddleCluster.WanSimulator")
 
 T = TypeVar("T")
-
-
-
-# Exceptions
 
 
 class WanSimulationError(Exception):
@@ -59,23 +39,9 @@ class WanDataCorruptedException(WanSimulationError, ValueError):
     pass
 
 
-
-# Profiles & Presets
-
-
 @dataclass
 class LatencyProfile:
-    """
-    Specification for a network link between regions.
-
-    Attributes:
-        mean_latency_ms:   Average one-way latency in milliseconds.
-        jitter_ms:         Standard deviation (or half-range) of jitter in ms.
-        packet_loss_rate:  Fraction of packets dropped (0.0 = 0%, 1.0 = 100%).
-        bandwidth_mbps:    Optional bandwidth cap in Megabits per second.
-        corruption_rate:   Fraction of packets corrupted (0.0 to 1.0).
-        distribution:      Jitter distribution ('gaussian' or 'uniform').
-    """
+    """Specification for a network link between regions."""
     mean_latency_ms:  float = 50.0
     jitter_ms:        float = 10.0
     packet_loss_rate: float = 0.0
@@ -98,7 +64,6 @@ class LatencyProfile:
             raise ValueError("distribution must be 'gaussian' or 'uniform'")
 
 
-# Built-in industry presets
 PRESET_LOCAL_LAN = LatencyProfile(
     mean_latency_ms=1.5,
     jitter_ms=0.5,
@@ -114,7 +79,6 @@ PRESET_INTRA_REGION = LatencyProfile(
 )
 
 PRESET_TRANSATLANTIC = LatencyProfile(
-    # e.g., US-East to EU-West
     mean_latency_ms=85.0,
     jitter_ms=12.0,
     packet_loss_rate=0.005,
@@ -122,7 +86,6 @@ PRESET_TRANSATLANTIC = LatencyProfile(
 )
 
 PRESET_TRANSPACIFIC = LatencyProfile(
-    # e.g., US-West to AP-Southeast (Tokyo/Singapore)
     mean_latency_ms=155.0,
     jitter_ms=22.0,
     packet_loss_rate=0.012,
@@ -130,7 +93,6 @@ PRESET_TRANSPACIFIC = LatencyProfile(
 )
 
 PRESET_CROSS_CONTINENT = LatencyProfile(
-    # e.g., EU-Central to AP-South (Frankfurt to Mumbai/Sydney)
     mean_latency_ms=220.0,
     jitter_ms=35.0,
     packet_loss_rate=0.020,
@@ -152,10 +114,6 @@ PRESET_HIGH_LOSS = LatencyProfile(
 )
 
 
-
-# Transmission Telemetry
-
-
 @dataclass
 class TransmissionReport:
     """Telemetry report for a single transmission test or simulated call."""
@@ -170,18 +128,8 @@ class TransmissionReport:
     timestamp:     float = field(default_factory=time.time)
 
 
-
-# Simulator Engine
-
-
 class WanLatencySimulator:
-    """
-    Multi-region network degradation and latency simulator.
-
-    Maintains a matrix of region-pair latency profiles. Allows injecting
-    artificial delays, jitter, and stochastic loss into arbitrary Python
-    callables, HTTP client requests, or ClusterHA Raft peer communications.
-    """
+    """Multi-region network degradation and latency simulator."""
 
     def __init__(
         self,
@@ -195,7 +143,6 @@ class WanLatencySimulator:
         self._lock = threading.RLock()
         self._rng = random.Random(random_seed)
 
-        # Telemetry metrics
         self._total_transmissions: int = 0
         self._total_dropped: int = 0
         self._total_corrupted: int = 0
@@ -204,7 +151,6 @@ class WanLatencySimulator:
         self._link_stats: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
     
-    # Topology Configuration
     
 
     def set_link(
@@ -214,15 +160,7 @@ class WanLatencySimulator:
         profile: LatencyProfile,
         symmetric: bool = True,
     ) -> None:
-        """
-        Configure network profile for traffic between two regions.
-
-        Args:
-            from_region: Origin region name (e.g. 'us-east').
-            to_region:   Destination region name (e.g. 'eu-west').
-            profile:     LatencyProfile specifying mean delay, jitter, loss.
-            symmetric:   If True, also configures the reverse link.
-        """
+        """Configure network profile for traffic between two regions."""
         src = from_region.strip().lower()
         dst = to_region.strip().lower()
         with self._lock:
@@ -254,7 +192,6 @@ class WanLatencySimulator:
 
 
     
-    # Simulation Math & Execution
     
 
     def calculate_delay_ms(self, from_region: str, to_region: str, payload_bytes: int = 0) -> float:
@@ -264,21 +201,18 @@ class WanLatencySimulator:
         """
         prof = self.get_link(from_region, to_region)
 
-        # 1. Base latency + jitter
         if prof.distribution == "gaussian":
             jitter = self._rng.gauss(0.0, prof.jitter_ms)
-        else:  # uniform
+        else:
             jitter = self._rng.uniform(-prof.jitter_ms, prof.jitter_ms)
 
         latency = prof.mean_latency_ms + jitter
 
-        # 2. Bandwidth serialisation delay: bytes / (mbps * 125,000 bytes/sec) * 1000 ms/sec
         if prof.bandwidth_mbps and payload_bytes > 0:
             bytes_per_ms = (prof.bandwidth_mbps * 1_000_000) / 8.0 / 1000.0
             serialization_delay_ms = payload_bytes / max(1.0, bytes_per_ms)
             latency += serialization_delay_ms
 
-        # Physical floor: at least 0.1ms
         return max(0.1, round(latency, 3))
 
     def evaluate_loss(self, from_region: str, to_region: str) -> bool:
@@ -315,7 +249,6 @@ class WanLatencySimulator:
 
         success = not (dropped or corrupted)
 
-        # Update telemetry
         with self._lock:
             self._total_transmissions += 1
             self._total_bytes += payload_bytes
@@ -359,21 +292,7 @@ class WanLatencySimulator:
         apply_delay: bool = True,
         delay_multiplier: float = 1.0,
     ) -> T:
-        """
-        Execute callable ``fn`` subject to WAN simulation parameters.
-
-        Args:
-            from_region:      Origin region.
-            to_region:        Destination region.
-            fn:               Function to execute on successful transmission.
-            payload_bytes:    Size in bytes for bandwidth delay calculation.
-            apply_delay:      If True, invokes time.sleep() for the simulated latency.
-            delay_multiplier: Multiplier on sleep duration (e.g. 0.01 for fast tests).
-
-        Raises:
-            WanPacketLossException:    If the packet is dropped.
-            WanDataCorruptedException: If the payload is corrupted.
-        """
+        """Execute callable ``fn`` subject to WAN simulation parameters."""
         report = self.simulate_transmission(from_region, to_region, payload_bytes)
 
         if apply_delay and report.delay_sec > 0:
@@ -394,7 +313,6 @@ class WanLatencySimulator:
         return fn()
 
     
-    # Raft / ClusterHA Integration
     
 
 
@@ -404,25 +322,12 @@ class WanLatencySimulator:
         node_region_map: Dict[str, str],
         delay_multiplier: float = 0.01,
     ) -> Callable[[], None]:
-        """
-        Monkey-patches a ClusterHA instance's `_rpc_post` method so all peer
-        Raft RPCs (vote requests, append entries heartbeats, snapshots)
-        experience simulated cross-region WAN latency and packet loss.
-
-        Args:
-            ha_instance:      ClusterHA object to instrument.
-            node_region_map:  Mapping from node_id or peer URL to region name.
-            delay_multiplier: Scaling factor for sleep time (default 0.01 for fast tests).
-
-        Returns:
-            A restore() zero-arg function that removes the hook and restores original RPC.
-        """
+        """Monkey-patches a ClusterHA instance's `_rpc_post` method so all peer Raft RPCs (vote requests, append entries heartbeats, snapshots) experience simulated cross-region WAN latency and packet loss."""
         original_rpc_post = ha_instance._rpc_post
         local_id = getattr(ha_instance, "_id", "unknown")
         local_region = node_region_map.get(local_id, "default")
 
         def simulated_rpc_post(url: str, payload: Dict) -> Dict:
-            # Determine peer region from URL or payload
             peer_region = "default"
             for k, reg in node_region_map.items():
                 if k in url:
@@ -448,9 +353,7 @@ class WanLatencySimulator:
         return restore
 
 
-
     
-    # Telemetry & Diagnostics
     
 
     def get_metrics(self) -> Dict[str, Any]:

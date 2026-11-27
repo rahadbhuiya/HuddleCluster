@@ -1,14 +1,4 @@
-"""
-HA demo — master 3 of 3.
-
-Run this + run_master1.py + run_master2.py in three terminals. They
-elect a leader among themselves. Kill whichever one is currently
-leader (Ctrl-C) and watch the remaining two elect a new one — a
-3-node cluster tolerates exactly 1 failure (see docs/CLUSTER.md,
-"Honest limitations", for why 2 nodes can't).
-
-Usage: python run_master3.py
-"""
+"""HA demo - master 3 of 3."""
 from huddle_cluster_pkg import MasterNode, ClusterHA
 import time
 
@@ -18,7 +8,7 @@ ha = ClusterHA(
     election_timeout_sec=1.0,
     heartbeat_interval_sec=0.3,
     sync_interval_sec=2.0,
-    state_file="ha_state_master3.json",   # survives a restart
+    state_file="ha_state_master3.json",
 )
 
 master = MasterNode(

@@ -1,22 +1,12 @@
-"""
-Calls the REAL scheduler via GET /v1/scheduler/next, N times, and
-counts how many picks landed on canary vs stable nodes — this is the
-actual server-side scheduler.pick() + canary weighting logic running,
-not a local simulation.
-
-Prints progress as it goes (every 10 requests) so it's visibly working
-rather than looking stuck if any individual request is slow.
-
-Usage: python route_sample.py   (run while run_canary_demo.py is up)
-"""
+"""Calls the REAL scheduler via GET /v1/scheduler/next, N times, and"""
 import json
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://localhost:7070/v1"
-N = 60          # fewer than before — enough to see the split, finishes fast
-TIMEOUT = 2.0   # per-request timeout
+N = 60
+TIMEOUT = 2.0
 
 
 def get(path, timeout=3.0):
@@ -51,7 +41,7 @@ for i in range(N):
         picks[node_id] = picks.get(node_id, 0) + 1
     except Exception as e:
         errors += 1
-        if errors <= 3:   # don't spam if many fail the same way
+        if errors <= 3:
             print(f"  [request {i+1}] failed: {e}")
     if (i + 1) % 10 == 0:
         print(f"  ...{i+1}/{N} done")

@@ -1,30 +1,3 @@
-"""
-Tests for alerting / webhooks (v1.4.0).
-
-Covers:
-  - AlertEvent.to_dict() returns correct keys
-  - _fire_alert() no-op when no webhooks configured
-  - _fire_alert() no-op when event not in alert_on
-  - _fire_alert() enqueues event when matching
-  - _fire_alert() records to alert_history regardless of delivery
-  - _fire_alert() drops gracefully when queue full
-  - alert_history() returns correct number of events newest-last
-  - alert_on filter controls which events appear in history
-  - Eviction fires "eviction" alert (WARNING or CRITICAL by temperature)
-  - Promotion fires "promotion" alert (INFO)
-  - Degraded cluster fires "degraded" alert (CRITICAL)
-  - Circuit breaker fires "circuit_breaker" alert (WARNING)
-  - retry_exhausted fires "retry_exhausted" alert (WARNING)
-  - HTTP POST is made to each configured URL with correct JSON payload
-  - HTTP errors are swallowed -- routing is not affected
-  - Multiple webhooks each receive the alert
-  - Custom headers are forwarded in the HTTP request
-  - health_report() includes "alerts" section
-  - Alert thread starts only when webhooks are configured
-  - stop() sends sentinel and joins alert thread
-  - Thread safety: concurrent _fire_alert calls
-"""
-
 import json
 import queue
 import threading
@@ -34,10 +7,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock, call, patch
 
 from huddle_cluster import AlertEvent, HuddleCluster, RetryExhaustedError, create_cluster
-
-
-
-# Helpers
 
 
 def _make_cluster(webhooks=None, alert_on=None, **kwargs):
@@ -59,10 +28,6 @@ def _drain_alerts(cluster, timeout=2.0):
         if cluster._alert_queue.empty():
             return
         time.sleep(0.05)
-
-
-
-# AlertEvent
 
 
 class TestAlertEvent(unittest.TestCase):
@@ -93,10 +58,6 @@ class TestAlertEvent(unittest.TestCase):
         self.assertIsInstance(d["data"], dict)
 
 
-
-# _fire_alert
-
-
 class TestFireAlert(unittest.TestCase):
 
     def setUp(self):
@@ -106,7 +67,6 @@ class TestFireAlert(unittest.TestCase):
         self.cluster.stop()
 
     def test_noop_when_event_not_in_alert_on(self):
-        # "promotion" is not in the default alert_on set
         before = len(self.cluster._alert_history)
         self.cluster._fire_alert("promotion", "INFO", server_id="s1")
         self.assertEqual(len(self.cluster._alert_history), before)
@@ -138,8 +98,6 @@ class TestFireAlert(unittest.TestCase):
             cluster.stop()
 
     def test_drops_gracefully_when_queue_full(self):
-        # Create cluster without starting it so no delivery thread runs.
-        # This lets us set a tiny queue and test the drop path cleanly.
         cluster = create_cluster(
             [("s1", "127.0.0.1", 8001)],
             alert_webhooks=["http://example.com/hook"],
@@ -148,13 +106,8 @@ class TestFireAlert(unittest.TestCase):
         cluster._alert_queue = queue.Queue(maxsize=2)
         cluster._fire_alert("eviction", "WARNING")
         cluster._fire_alert("eviction", "WARNING")
-        # Third call must not raise even with a full queue
         cluster._fire_alert("eviction", "WARNING")
         self.assertEqual(cluster._alert_queue.qsize(), 2)
-
-
-
-# alert_history
 
 
 class TestAlertHistory(unittest.TestCase):
@@ -195,10 +148,6 @@ class TestAlertHistory(unittest.TestCase):
         entry = self.cluster.alert_history()[-1]
         for key in ("event", "level", "timestamp", "server_id", "data"):
             self.assertIn(key, entry)
-
-
-
-# Event triggers
 
 
 class TestEvictionAlert(unittest.TestCase):
@@ -249,9 +198,7 @@ class TestPromotionAlert(unittest.TestCase):
             alert_on={"promotion"},
         )
         try:
-            # Evict s1 first, then let it cool and get promoted
             cluster.force_evict("s1")
-            # Directly call _move_to_inner to simulate promotion
             outer_server = cluster.outer_servers()[0]
             with cluster._lock:
                 cluster._move_to_inner(outer_server)
@@ -264,7 +211,7 @@ class TestPromotionAlert(unittest.TestCase):
     def test_promotion_not_fired_when_not_in_alert_on(self):
         cluster = _make_cluster(
             webhooks=["http://example.com/hook"],
-            alert_on={"eviction"},  # promotion excluded
+            alert_on={"eviction"},
         )
         try:
             cluster.force_evict("s1")
@@ -291,15 +238,13 @@ class TestCircuitBreakerAlert(unittest.TestCase):
 
     def test_circuit_breaker_fires_on_high_error_rate(self):
         s = self.cluster.inner_servers()[0]
-        s.metrics.error_rate = 0.46  # one more bump tips over 0.5
+        s.metrics.error_rate = 0.46
 
         with self.assertRaises(Exception):
             with self.cluster.get_server_context() as server:
                 if server and server.id == s.id:
                     raise ConnectionError("fail")
 
-        # May or may not have fired depending on which server was picked;
-        # fire it directly to confirm the mechanism works
         self.cluster._alert_history.clear()
         s.metrics.error_rate = 0.46
         s.metrics.is_healthy = True
@@ -351,10 +296,6 @@ class TestRetryExhaustedAlert(unittest.TestCase):
         )
         self.assertIn("attempts", alert.data)
         self.assertIn("tried_servers", alert.data)
-
-
-
-# HTTP delivery
 
 
 class TestHttpDelivery(unittest.TestCase):
@@ -448,7 +389,6 @@ class TestHttpDelivery(unittest.TestCase):
             with patch("urllib.request.urlopen", side_effect=mock_urlopen):
                 cluster.force_evict("s1")
                 _drain_alerts(cluster)
-            # No exception raised -- routing continues
             server = cluster.get_server()
             self.assertIsNotNone(server)
         finally:
@@ -470,10 +410,6 @@ class TestHttpDelivery(unittest.TestCase):
             self.assertIsNotNone(server)
         finally:
             cluster.stop()
-
-
-
-# health_report
 
 
 class TestHealthReport(unittest.TestCase):
@@ -515,10 +451,6 @@ class TestHealthReport(unittest.TestCase):
         self.assertGreater(report["alerts"]["history_count"], 0)
 
 
-
-# Alert thread lifecycle
-
-
 class TestAlertThreadLifecycle(unittest.TestCase):
 
     def test_no_alert_thread_when_no_webhooks(self):
@@ -542,10 +474,6 @@ class TestAlertThreadLifecycle(unittest.TestCase):
         cluster.stop()
         thread.join(timeout=3.0)
         self.assertFalse(thread.is_alive())
-
-
-
-# Thread safety
 
 
 class TestThreadSafety(unittest.TestCase):
@@ -580,7 +508,6 @@ class TestThreadSafety(unittest.TestCase):
             t.join()
 
         self.assertEqual(errors, [], f"Thread errors: {errors}")
-        # History must not exceed maxlen (100)
         self.assertLessEqual(len(self.cluster._alert_history), 100)
 
 

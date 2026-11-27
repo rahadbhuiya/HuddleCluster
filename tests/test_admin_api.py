@@ -1,29 +1,3 @@
-"""
-Tests for Admin REST API (v1.4.0).
-
-Covers:
-  - serve_admin() starts HTTP server, returns port
-  - serve_admin() raises RuntimeError if called twice
-  - stop_admin() shuts down the server cleanly
-  - stop_admin() safe to call when not running
-  - GET /admin/health returns health_report JSON
-  - GET /admin/servers returns all server info
-  - GET /admin/canary returns canary_status
-  - GET /admin/alerts returns alert_history
-  - POST /admin/evict/<id> evicts inner-ring server
-  - POST /admin/evict/<id> returns 404 for unknown server
-  - POST /admin/set_healthy/<id>?healthy=false marks unhealthy
-  - POST /admin/set_healthy/<id>?healthy=true restores healthy
-  - POST /admin/set_healthy/<id> returns 404 for unknown server
-  - POST /admin/clear_affinity clears all sticky bindings
-  - POST /admin/ramp/<id> starts traffic ramp
-  - POST /admin/ramp/<id> returns 400 for invalid params
-  - POST /admin/stop_ramp/<id> cancels ramp
-  - Unknown GET/POST endpoint returns 404
-  - Response Content-Type is application/json
-  - Thread safety: concurrent admin requests
-"""
-
 import json
 import threading
 import time
@@ -62,7 +36,7 @@ class TestServeAdmin(unittest.TestCase):
             ("s2", "127.0.0.1", 8002),
         ])
         self.cluster.start()
-        self.port = self.cluster.serve_admin(port=0)  # OS picks free port
+        self.port = self.cluster.serve_admin(port=0)
 
     def tearDown(self):
         self.cluster.stop_admin()
@@ -79,12 +53,11 @@ class TestServeAdmin(unittest.TestCase):
     def test_stop_admin_safe_if_not_running(self):
         cluster = create_cluster([("s1", "127.0.0.1", 8001)])
         cluster.start()
-        cluster.stop_admin()  # must not raise
+        cluster.stop_admin()
         cluster.stop()
 
     def test_stop_admin_shuts_down(self):
         self.cluster.stop_admin()
-        # After stop, _admin_server should be None
         self.assertIsNone(self.cluster._admin_server)
 
 
@@ -179,7 +152,6 @@ class TestPostEvict(unittest.TestCase):
         self.assertEqual(status, 404)
 
     def test_evict_outer_server_returns_404(self):
-        # Evict s1 first, then try to evict again
         _post(self.port, "/admin/evict/s1")
         status, _ = _post(self.port, "/admin/evict/s1")
         self.assertEqual(status, 404)
@@ -234,7 +206,6 @@ class TestPostClearAffinity(unittest.TestCase):
         ])
         self.cluster.start()
         self.port = self.cluster.serve_admin(port=0)
-        # Create some affinity bindings
         for i in range(5):
             self.cluster.get_server(affinity_key=f"user-{i}")
 

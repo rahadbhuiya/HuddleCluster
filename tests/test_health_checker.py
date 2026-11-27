@@ -1,5 +1,5 @@
 """
-Tests for built-in HTTP health checker (v1.4.0).
+Tests for built-in HTTP health checker.
 """
 
 import threading
@@ -34,7 +34,6 @@ def _start_health_server(port: int, healthy: bool = True) -> _ReuseServer:
     server.healthy = healthy
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
-    # Wait briefly until the server is accepting connections
     import socket as _sock
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
@@ -50,8 +49,6 @@ def _start_health_server(port: int, healthy: bool = True) -> _ReuseServer:
 def _stop_server(server: _ReuseServer) -> None:
     server.shutdown()
     server.server_close()
-
-
 
 
 class TestHealthCheckerDisabled(unittest.TestCase):
@@ -86,7 +83,7 @@ class TestHealthCheckerEnabled(unittest.TestCase):
         self.cluster = create_cluster(
             [("s1", "127.0.0.1", 18100)],
             health_check_path="/health",
-            health_check_interval_sec=60.0,   # manual-only; no background firing
+            health_check_interval_sec=60.0,
             health_check_timeout_sec=1.0,
             health_check_failures=2,
         )
@@ -94,7 +91,6 @@ class TestHealthCheckerEnabled(unittest.TestCase):
 
     def tearDown(self):
         self.cluster.stop()
-        # Reset failure counts for next test
         self.cluster._health_fail_counts.clear()
 
     def test_thread_started(self):

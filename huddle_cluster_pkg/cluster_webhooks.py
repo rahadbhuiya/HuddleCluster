@@ -1,22 +1,5 @@
 """
-HuddleCluster — Cluster Webhooks & Alerts
-===========================================
-Asynchronous, signed webhook dispatcher for HuddleCluster MasterNode.
-Dispatches cluster lifecycle events (node join/leave/death, quarantine,
-health ratio alerts, circuit breaker trips, auto-scaler decisions)
-to external HTTP endpoints (Slack, Discord, PagerDuty, or custom receivers).
-
-Features:
-- Non-blocking delivery using a background worker thread and queue.
-- HMAC-SHA256 request signing via `X-Huddle-Signature` header.
-- Custom headers per subscription (e.g. `Authorization: Bearer ...`).
-- Event filtering per subscription (or `*` for all events).
-- Exponential backoff retry on network failures and HTTP 5xx responses.
-- In-memory delivery history ring buffer queryable via REST API.
-- Safe lifecycle management (`start()`, `stop()`, `attach(master)`).
-
-Author : Rahad Bhuiya
-License: MIT
+Asynchronous HMAC-SHA256 signed webhook dispatcher for cluster lifecycle events.
 """
 
 from __future__ import annotations
@@ -37,7 +20,6 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
-# Built-in cluster event types
 EVENT_ALL = "*"
 EVENT_NODE_JOINED = "node.joined"
 EVENT_NODE_LEFT = "node.left"
@@ -102,7 +84,7 @@ class WebhookDelivery:
     webhook_id: str
     url: str
     event: str
-    status: str            # "success" | "failed"
+    status: str
     status_code: Optional[int]
     error: Optional[str]
     duration_ms: float
@@ -161,7 +143,6 @@ class ClusterWebhooks:
         self._master = master
         self.start()
 
-        # Wire callbacks into master
         orig_join = getattr(master, "_on_join", None)
         orig_leave = getattr(master, "_on_leave", None)
         orig_dead = getattr(master, "_on_dead", None)
@@ -367,7 +348,7 @@ class ClusterWebhooks:
         """Return the most recent delivery results."""
         with self._lock:
             items = list(self._history)
-        items.reverse()  # most recent first
+        items.reverse()
         return [d.to_dict() for d in items[:limit]]
 
     def _worker_loop(self) -> None:
@@ -429,7 +410,6 @@ class ClusterWebhooks:
             except urllib.error.HTTPError as err:
                 last_status_code = err.code
                 last_error = f"HTTP {err.code}: {err.reason}"
-                # 4xx errors (except 429) should generally not retry
                 if 400 <= err.code < 500 and err.code != 429:
                     break
             except Exception as err:

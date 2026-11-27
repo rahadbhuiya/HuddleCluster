@@ -1,19 +1,3 @@
-"""
-Tests for ServerMetrics latency histogram (v1.4.0).
-
-Covers:
-  - _percentile() linear interpolation accuracy
-  - p50 / p75 / p90 / p95 / p99 / p999 return correct values
-  - latency_histogram() dict shape and content
-  - record_latency() feeds both windows
-  - EMA window (_latency_window) unchanged -- still maxlen=10
-  - Histogram window (_histogram_window) -- maxlen=1000
-  - Empty window edge cases return 0.0
-  - Single-sample edge case
-  - health_report() includes latency_histogram per inner server
-  - prometheus_metrics() includes p50, p95, p99 per server
-"""
-
 import statistics
 import time
 import unittest
@@ -43,14 +27,11 @@ class TestPercentileAccuracy(unittest.TestCase):
         self.assertAlmostEqual(m._percentile(100), 42.0)
 
     def test_two_samples_interpolation(self):
-        # samples [10, 20]: p50 should be 15.0 (linear interpolation)
         m = self._metrics_with([10.0, 20.0])
         self.assertAlmostEqual(m._percentile(50), 15.0, places=6)
 
     def test_uniform_distribution(self):
-        # [1, 2, 3, 4, 5] -- easy to verify manually
         m = self._metrics_with([1.0, 2.0, 3.0, 4.0, 5.0])
-        # p0=1, p25=2, p50=3, p75=4, p100=5
         self.assertAlmostEqual(m._percentile(0),   1.0, places=6)
         self.assertAlmostEqual(m._percentile(25),  2.0, places=6)
         self.assertAlmostEqual(m._percentile(50),  3.0, places=6)
@@ -58,14 +39,10 @@ class TestPercentileAccuracy(unittest.TestCase):
         self.assertAlmostEqual(m._percentile(100), 5.0, places=6)
 
     def test_p95_with_twenty_samples(self):
-        # 20 samples [1..20]: p95 = 19.25 with linear interpolation
-        # idx = 0.95 * 19 = 18.05; lo=18 (val=19), hi=19 (val=20)
-        # result = 19 + 0.05 * (20-19) = 19.05
         m = self._metrics_with(list(range(1, 21)))
         self.assertAlmostEqual(m._percentile(95), 19.05, places=6)
 
     def test_order_independent(self):
-        # Percentile result must not depend on insertion order
         samples = [30.0, 10.0, 50.0, 20.0, 40.0]
         m1 = self._metrics_with(samples)
         m2 = self._metrics_with(list(reversed(samples)))
@@ -78,37 +55,25 @@ class TestPercentileMethods(unittest.TestCase):
 
     def setUp(self):
         self.m = ServerMetrics()
-        for v in range(1, 101):        # 100 samples: 1ms .. 100ms
+        for v in range(1, 101):
             self.m.record_latency(float(v))
 
     def test_p50(self):
-        # median of [1..100]: idx=0.50*99=49.5; lo=49(val=50), hi=50(val=51)
-        # result = 50 + 0.5*(51-50) = 50.5
         self.assertAlmostEqual(self.m.p50_latency(), 50.5, places=6)
 
     def test_p75(self):
-        # idx=0.75*99=74.25; lo=74(val=75), hi=75(val=76)
-        # result = 75 + 0.25*(76-75) = 75.25
         self.assertAlmostEqual(self.m.p75_latency(), 75.25, places=6)
 
     def test_p90(self):
-        # idx=0.90*99=89.1; lo=89(val=90), hi=90(val=91)
-        # result = 90 + 0.1*(91-90) = 90.1
         self.assertAlmostEqual(self.m.p90_latency(), 90.1, places=6)
 
     def test_p95(self):
-        # idx=0.95*99=94.05; lo=94(val=95), hi=95(val=96)
-        # result = 95 + 0.05*(96-95) = 95.05
         self.assertAlmostEqual(self.m.p95_latency(), 95.05, places=6)
 
     def test_p99(self):
-        # idx=0.99*99=98.01; lo=98(val=99), hi=99(val=100)
-        # result = 99 + 0.01*(100-99) = 99.01
         self.assertAlmostEqual(self.m.p99_latency(), 99.01, places=6)
 
     def test_p999_approximation_few_samples(self):
-        # With 100 samples p999 is an approximation.
-        # Must be >= p99 and <= max sample.
         self.assertGreaterEqual(self.m.p999_latency(), self.m.p99_latency())
         self.assertLessEqual(self.m.p999_latency(), 100.0)
 
@@ -116,12 +81,9 @@ class TestPercentileMethods(unittest.TestCase):
         m = ServerMetrics()
         for v in range(1, 1001):
             m.record_latency(float(v))
-        # idx=0.999*999=998.001; lo=998(val=999), hi=999(val=1000)
-        # result = 999 + 0.001*(1000-999) = 999.001
         self.assertAlmostEqual(m.p999_latency(), 999.001, places=3)
 
     def test_monotonicity(self):
-        # p50 <= p75 <= p90 <= p95 <= p99 <= p999
         m = self.m
         self.assertLessEqual(m.p50_latency(), m.p75_latency())
         self.assertLessEqual(m.p75_latency(), m.p90_latency())
@@ -190,25 +152,19 @@ class TestWindowSeparation(unittest.TestCase):
 
     def test_avg_response_ms_driven_by_ema_window(self):
         m = ServerMetrics()
-        # Feed 10 samples of 100ms (fills EMA window)
         for _ in range(10):
             m.record_latency(100.0)
-        # Now feed 1 sample of 0ms -- EMA window shifts, avg drops
         m.record_latency(0.0)
-        # avg_response_ms uses _latency_window (last 10 samples)
         expected_avg = (9 * 100.0 + 0.0) / 10
         self.assertAlmostEqual(m.avg_response_ms, expected_avg, places=6)
 
     def test_histogram_independent_of_ema(self):
         m = ServerMetrics()
-        # Feed 20 samples so EMA window has rolled over but histogram has all 20
         for i in range(20):
             m.record_latency(float(i))
         self.assertEqual(len(m._histogram_window), 20)
-        # Histogram p50 should reflect all 20 samples, not just last 10
         expected_p50 = m._percentile(50)
         all_sorted = sorted(float(i) for i in range(20))
-        # manual: idx = 0.5*19=9.5; lo=9(val=9), hi=10(val=10); result=9.5
         self.assertAlmostEqual(expected_p50, 9.5, places=6)
 
 
@@ -239,7 +195,6 @@ class TestHealthReportHistogram(unittest.TestCase):
             self.assertEqual(set(entry["latency_histogram"].keys()), expected)
 
     def test_histogram_not_in_outer_ring(self):
-        # Outer ring does not include histogram (keep payload small)
         report = self.cluster.health_report()
         for entry in report["outer_ring"]:
             self.assertNotIn("latency_histogram", entry)

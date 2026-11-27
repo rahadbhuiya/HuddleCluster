@@ -1,18 +1,3 @@
-"""
-tests/test_integration.py — End-to-end integration tests
-==========================================================
-Tests HuddleCluster against real HTTP upstream servers using
-FastAPI + uvicorn running in background threads.
-
-These tests verify the complete pipeline:
-  request -> get_server() -> real HTTP call -> record_latency() -> anomaly detection -> eviction
-
-Requirements:
-  pip install fastapi uvicorn httpx
-
-Skip gracefully if dependencies are missing.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +5,6 @@ import threading
 import time
 import unittest
 
-# Skip entire module if FastAPI/httpx not available
 try:
     import httpx
     import uvicorn
@@ -35,8 +19,6 @@ if HAS_FASTAPI:
     sys.path.insert(0, ".")
     from huddle_cluster import create_cluster, HuddleCluster, Server, Position
 
-
-#  Mini upstream server factory 
 
 def make_upstream(port: int, base_latency_ms: float = 15.0) -> dict:
     """
@@ -70,7 +52,6 @@ def make_upstream(port: int, base_latency_ms: float = 15.0) -> dict:
 
     def start():
         thread.start()
-        # Wait until ready
         for _ in range(30):
             try:
                 with httpx.Client(timeout=0.5) as c:
@@ -108,8 +89,6 @@ def route_request(cluster, servers_by_id: dict, timeout: float = 3.0) -> float:
     return elapsed
 
 
-#  Base test case 
-
 @unittest.skipUnless(HAS_FASTAPI, "fastapi/uvicorn/httpx not installed")
 class IntegrationBase(unittest.TestCase):
     BASE_PORTS = [19001, 19002, 19003, 19004]
@@ -142,8 +121,6 @@ class IntegrationBase(unittest.TestCase):
         return c
 
 
-#  Test Cases 
-
 @unittest.skipUnless(HAS_FASTAPI, "fastapi/uvicorn/httpx not installed")
 class TestNormalLoad(IntegrationBase):
     """Under normal load, all servers should receive requests and latency should be low."""
@@ -159,7 +136,6 @@ class TestNormalLoad(IntegrationBase):
         total_requests = sum(u["state"]["requests"] for u in self.upstreams.values())
         self.assertGreater(total_requests, 30, "Too few requests routed")
 
-        # Each server should have received some requests
         for sid, u in self.upstreams.items():
             self.assertGreater(
                 u["state"]["requests"], 0,
@@ -177,7 +153,6 @@ class TestNormalLoad(IntegrationBase):
 
         self.assertEqual(report["status"], "healthy")
         self.assertGreater(report["inner_count"], 0)
-        # After requests, avg_latency_ms should be populated
         for s in report["inner_ring"]:
             self.assertGreater(s["avg_latency_ms"], 0.0,
                 f"Server {s['id']} has no latency data")
@@ -213,41 +188,25 @@ class TestSlowServerDetection(IntegrationBase):
     """Slow server should be detected and evicted via latency feedback."""
 
     def test_slow_server_evicted(self):
-        # Cross-platform fix: on Windows, HTTP overhead (~30-60ms) raises all
-        # server latencies equally, so the relative anomaly between slow and
-        # normal servers is smaller than on Linux.
-        #
-        # Two complementary eviction mechanisms are used:
-        #   1. absolute_latency_floor_ms=90: catches Windows where
-        #      s2_slow (80ms delay + overhead) exceeds the floor.
-        #   2. heat_threshold=0.4 / cool_threshold=0.15: catches lower-overhead
-        #      environments where the relative anomaly (~0.4-0.6) is enough.
-        #
-        # Normal servers (12-18ms + overhead) stay well below the 90ms floor,
-        # so no false evictions occur on typical machines.
         cluster = self._cluster(
             absolute_latency_floor_ms=90.0,
             heat_threshold=0.4,
             cool_threshold=0.15,
         )
 
-        # Find s2
         s2 = next(s for s in cluster.all_servers() if s.id == "s2")
 
         try:
-            # Phase 1: 20 normal requests to establish baseline
             for _ in range(20):
                 route_request(cluster, self.upstreams)
 
-            # Inject slowness into s2
             self.upstreams["s2"]["state"]["is_slow"] = True
 
-            # Phase 2: 40 more requests -- s2 should self-evict
             for _ in range(40):
                 route_request(cluster, self.upstreams, timeout=2.0)
                 time.sleep(0.05)
 
-            time.sleep(0.5)  # allow rotation cycle
+            time.sleep(0.5)
 
         finally:
             cluster.stop()
@@ -288,7 +247,6 @@ class TestCircuitBreaker(IntegrationBase):
     def test_high_error_rate_evicts_server(self):
         cluster = self._cluster(circuit_breaker_threshold=0.4)
 
-        # Find s1 and manually set high error rate
         s1 = next(s for s in cluster.all_servers() if s.id == "s1")
         s1.metrics.error_rate = 0.8
 
@@ -315,7 +273,6 @@ class TestGracefulShutdown(IntegrationBase):
             cluster.stop(drain_timeout_sec=1.0)
             elapsed = time.time() - t0
 
-        # Should return in reasonable time
         self.assertLess(elapsed, 3.0,
             f"Graceful stop took too long: {elapsed:.2f}s")
 
@@ -337,7 +294,6 @@ class TestContextManager(IntegrationBase):
         finally:
             cluster.stop()
 
-        # At least some servers should have latency data
         populated = [s for s in inner if s.metrics.avg_response_ms > 0]
         self.assertGreater(len(populated), 0,
             "No inner-ring servers have latency data after 15 requests")
@@ -369,11 +325,10 @@ class TestBatchLatency(IntegrationBase):
         cluster = self._cluster()
         servers = {s.id: s for s in cluster.all_servers()}
 
-        # Feed: s0 normal, s1 normal, s2 very slow
         cluster.batch_record_latency([
             (servers["s0"], 12.0),
             (servers["s1"], 14.0),
-            (servers["s2"], 150.0),  # 10x slower
+            (servers["s2"], 150.0),
         ])
 
         self.assertGreater(

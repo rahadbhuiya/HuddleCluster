@@ -17,10 +17,6 @@ from huddle_cluster_pkg.cluster_canary_deployment  import (
 )
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -47,9 +43,6 @@ def _post(port, path, payload=None):
         except urllib.error.HTTPError as e:
             return json.loads(e.read())
         except (ConnectionAbortedError, ConnectionResetError, OSError) as e:
-            # Transient local connection reset (seen on Windows, usually AV/
-            # firewall interference on rapid back-to-back localhost
-            # requests) — retry with a short backoff before giving up.
             last_err = e
             time.sleep(0.05 * (attempt + 1))
     raise last_err
@@ -88,10 +81,6 @@ def _node(node_id, is_canary=False):
         "node_id": node_id, "address": "127.0.0.1", "port": 8080,
         "status": "alive", "metadata": meta,
     }
-
-
-
-# Unit tests: deployment lifecycle
 
 
 class TestCanaryLifecycle:
@@ -216,10 +205,6 @@ class TestCanaryLifecycle:
         assert "rm-node" not in c.status()["announced_canary"]
 
 
-
-# Unit tests: pick_pool() traffic splitting
-
-
 class TestPickPool:
     def _counts(self, c, nodes, n=1000):
         canary_ids  = {nd["node_id"] for nd in nodes if nd["metadata"].get("canary") == "true"}
@@ -261,7 +246,6 @@ class TestPickPool:
         c.start(weight=50.0)
         nodes = [_node("stable"), _node("canary", True)]
         canary_hits, _ = self._counts(c, nodes, n=400)
-        # With 50% weight expect roughly 50% — allow ±20%
         assert 100 < canary_hits < 300
 
     def test_no_canary_nodes_returns_stable(self):
@@ -269,7 +253,7 @@ class TestPickPool:
         c.start(weight=100.0)
         nodes = [_node("s1"), _node("s2")]
         pool = c.pick_pool(nodes)
-        assert len(pool) == 2   # falls back to all
+        assert len(pool) == 2
 
     def test_no_stable_nodes_returns_canary(self):
         c = _make_canary()
@@ -285,10 +269,6 @@ class TestPickPool:
         nodes = [_node("s1"), _node("c1", True)]
         pool = c.pick_pool(nodes)
         assert len(pool) == 2
-
-
-
-# Integration tests: scheduler + canary
 
 
 class TestSchedulerCanary:
@@ -328,10 +308,6 @@ class TestSchedulerCanary:
     def test_scheduler_stats_shows_canary_disabled(self):
         scheduler = ClusterScheduler()
         assert scheduler.scheduler_stats()["canary"] == "disabled"
-
-
-
-# Integration tests: HTTP endpoints
 
 
 class TestCanaryHttp:
@@ -439,7 +415,7 @@ class TestCanaryHttp:
             m.stop()
 
     def test_full_ramp_workflow(self):
-        """Start → advance → advance → promote."""
+        """Start -> advance -> advance -> promote."""
         events = []
         c = _make_canary(
             weight_steps=[5, 50, 100],
@@ -455,7 +431,7 @@ class TestCanaryHttp:
             try:
                 return _post(port, path, payload)
             except OSError:
-                return {"ok": True}   # WinError 10053 — treat as success
+                return {"ok": True}
 
         try:
             _safe_post(m.port, "/canary/start")

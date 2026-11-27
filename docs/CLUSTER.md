@@ -1,4 +1,4 @@
-# HuddleCluster — Cluster System
+# HuddleCluster - Cluster System
 
 Multi-node cluster management built on top of the single-instance HuddleCluster.
 A `MasterNode` coordinates enrolled `AgentNode`s across any number of hosts.
@@ -8,13 +8,13 @@ A `MasterNode` coordinates enrolled `AgentNode`s across any number of hosts.
 ## Quick start
 
 ```bash
-# Terminal 1 — start the master
+# Terminal 1 - start the master
 huddle-cluster master start --port 7070
 
-# Terminal 2 — enroll an agent
+# Terminal 2 - enroll an agent
 huddle-cluster agent start --id web-01 --master http://localhost:7070 --port 8080
 
-# Terminal 3 — inspect the cluster
+# Terminal 3 - inspect the cluster
 huddle-cluster nodes list
 huddle-cluster cluster status
 ```
@@ -97,7 +97,7 @@ master.start()
 ## Persistence
 
 Neither the node registry nor Raft term/voted_for survive a process
-restart by default — a crashed master comes back with an empty registry
+restart by default - a crashed master comes back with an empty registry
 (nodes self-heal by re-joining on their next heartbeat) and, if HA is
 enabled, an HA node could in principle revote in a term it already voted
 in. Both are opt-in to persist, as of v4.5.0:
@@ -117,19 +117,19 @@ ha = ClusterHA(
 ```
 
 Notes:
-- Both writes are atomic (`tmp` file + `fsync` + `os.replace`) — a crash
+- Both writes are atomic (`tmp` file + `fsync` + `os.replace`) - a crash
   mid-write never leaves a half-written file.
 - `MasterNode.state_file` snapshots the full node registry (status,
   metadata, heartbeat counters) every `state_save_interval_sec` while
   running, plus once more on a graceful `stop()`. On restart, restored
-  nodes keep their last-known status — the normal heartbeat-timeout
+  nodes keep their last-known status - the normal heartbeat-timeout
   logic then re-evaluates liveness within one timeout window.
 - `ClusterHA.state_file` only persists `term`/`voted_for` (a few bytes),
-  written synchronously on every vote grant and term change — this one
+  written synchronously on every vote grant and term change - this one
   is a correctness property, not just convenience, so there's no
   interval/batching.
 - Circuit breaker trip state, rate limiter buckets, and canary rollout
-  progress are **not** persisted (still in-memory only) — these are
+  progress are **not** persisted (still in-memory only) - these are
   short-lived/self-correcting by design (a breaker retrips within
   seconds if the underlying error rate is still high), so the
   restart-loses-it tradeoff is deliberate for now.
@@ -138,27 +138,27 @@ Notes:
 
 ## TLS / HTTPS
 
-By default the master serves plain HTTP — fine for a private network, but
+By default the master serves plain HTTP - fine for a private network, but
 `api_keys` travel in plaintext unless you put TLS in front of it. As of
 v4.4.0 the master can terminate TLS itself, so a reverse proxy is no
 longer required just to get encryption:
 
 **No cert handy for local testing?** `python gen_cert.py` (repo root)
 generates a throwaway self-signed `server.crt`/`server.key` for
-`localhost`/`127.0.0.1` — pure Python (`cryptography` package), no
+`localhost`/`127.0.0.1` - pure Python (`cryptography` package), no
 `openssl` CLI required. Fine for trying TLS locally; don't use it for
 anything real (see [Agent-side TLS configuration](#agent-side-tls-configuration)
 for how to point an agent at it without disabling verification).
 
 ```python
-# HTTPS — server certificate only
+# HTTPS - server certificate only
 master = MasterNode(
     port=7070,
     tls_certfile="/etc/huddle/server.crt",
     tls_keyfile="/etc/huddle/server.key",
 )
 
-# mTLS — also verify the client's certificate (strong node identity,
+# mTLS - also verify the client's certificate (strong node identity,
 # stronger than an API key alone since it can't be replayed off a
 # compromised log line)
 master = MasterNode(
@@ -179,22 +179,22 @@ huddle-cluster master start --port 7070 \
 ```
 
 Notes:
-- `tls_certfile`/`tls_keyfile` must be given together — one without the
+- `tls_certfile`/`tls_keyfile` must be given together - one without the
   other raises `ValueError` at construction time.
 - `tls_require_client_cert=True` requires `tls_ca_certs` for the same
-  reason — there'd be nothing to verify the client cert against otherwise.
+  reason - there'd be nothing to verify the client cert against otherwise.
 - `tls_ca_certs` without `tls_require_client_cert` verifies a client cert
   *if the client presents one*, but doesn't require one (`CERT_OPTIONAL`).
 - Once TLS is enabled, plain HTTP requests to that port are rejected at
-  the TLS handshake — there's no dual HTTP+HTTPS listener on one port.
-- Certificate generation/rotation/renewal is out of scope here — bring
+  the TLS handshake - there's no dual HTTP+HTTPS listener on one port.
+- Certificate generation/rotation/renewal is out of scope here - bring
   your own certs (e.g. from your internal CA, `cert-manager`, or Let's
   Encrypt for a public master).
 
 ### Agent-side TLS configuration
 
 If the master uses HTTPS, `AgentNode` needs to know whether/how to trust
-its certificate — this is a separate setting from the master's own
+its certificate - this is a separate setting from the master's own
 `tls_*` params:
 
 ```python
@@ -208,7 +208,7 @@ agent = AgentNode(
 )
 
 # Dev/testing only: skip verification entirely. Do NOT use this over an
-# untrusted network — it defeats TLS's protection against
+# untrusted network - it defeats TLS's protection against
 # man-in-the-middle attacks.
 agent = AgentNode(
     node_id="web-1", master_url="https://master:7070", port=8080,
@@ -232,7 +232,7 @@ Or via the CLI: `--tls-ca`, `--tls-no-verify`, `--tls-client-cert`,
 `urlopen()` uses Python's default certificate verification (system
 trust store), which a self-signed cert fails. Versions before v4.11.0
 swallowed that failure into a bare `None` return with only a
-debug-level log line — join retries would fail silently with no
+debug-level log line - join retries would fail silently with no
 actionable error. As of v4.11.0, TLS certificate verification failures
 are logged at `warning` level with a message pointing at `tls_ca_certs`/
 `tls_verify`, so this is diagnosable without turning on debug logging.
@@ -255,7 +255,7 @@ a bearer secret (whoever holds it can join as anyone), whereas a client
 certificate is bound to a private key that never leaves the agent and
 can't be replayed from a log line or a leaked config file. It's *not*
 currently used to gate authorization (that's still `api_keys` /
-`_check_auth`) — think of it as an audit trail and a building block, not
+`_check_auth`) - think of it as an audit trail and a building block, not
 a replacement for RBAC. `tls_client_cn` is `None` for plain-HTTP
 connections or when no client cert was presented.
 
@@ -265,7 +265,7 @@ connections or when no client cert was presented.
 
 
 ```python
-# No auth (open, default — backward compatible)
+# No auth (open, default - backward compatible)
 master = MasterNode(port=7070)
 
 # With RBAC
@@ -290,7 +290,7 @@ huddle-cluster nodes list --api-key dashboard-key
 ### Fine-grained permissions
 
 As of v4.15.0, an API key can be granted a specific list of permission
-scopes instead of only the built-in `admin`/`viewer` roles — useful for
+scopes instead of only the built-in `admin`/`viewer` roles - useful for
 giving, say, a CI pipeline exactly `canary:control` without also
 handing it the ability to delete nodes.
 
@@ -298,10 +298,10 @@ handing it the ability to delete nodes.
 master = MasterNode(
     port=7070,
     api_keys={
-        "admin-secret":  "admin",                              # unchanged — full access
-        "dashboard-key": "viewer",                              # unchanged — read-only
-        "ci-pipeline":   ["canary:read", "canary:control"],      # new — exactly these two
-        "breaker-bot":   ["breakers:reset"],                     # new — nothing else
+        "admin-secret":  "admin",                              # unchanged - full access
+        "dashboard-key": "viewer",                              # unchanged - read-only
+        "ci-pipeline":   ["canary:read", "canary:control"],      # new - exactly these two
+        "breaker-bot":   ["breakers:reset"],                     # new - nothing else
     },
 )
 ```
@@ -344,16 +344,16 @@ All available scopes:
 Notes:
 - `admin` expands to every scope above; `viewer` expands to every
   `*:read` scope. Existing `api_keys={"key": "admin"}` / `"viewer"`
-  configs are completely unaffected — this is purely additive.
+  configs are completely unaffected - this is purely additive.
 - Scopes are validated **once, at `MasterNode` construction time** (or
-  CLI startup) — an unrecognized role name or scope string raises
+  CLI startup) - an unrecognized role name or scope string raises
   `ValueError` immediately with the full list of valid options, rather
   than silently starting up and only denying access when a request
   happens to come in later.
 - A 403 response names the specific missing scope, e.g.
   `{"error": "this API key lacks required 'canary:control' permission"}`
-  — no guessing which of several endpoints a key can't reach.
-- There's no scope for granting `HA`/`ha:*` actions — the two HA RPC
+  - no guessing which of several endpoints a key can't reach.
+- There's no scope for granting `HA`/`ha:*` actions - the two HA RPC
   endpoints (`/v1/ha/vote`, `/v1/ha/sync`) are peer-to-peer and
   intentionally unauthenticated (see the REST API table above); that's
   unrelated to `api_keys` and unaffected by this feature.
@@ -384,7 +384,7 @@ eligible pool, but still visible in `GET /v1/nodes` with `status: "quarantined"`
 ## Monitoring & Metrics
 
 ```bash
-# Prometheus scrape target — one endpoint for the whole cluster
+# Prometheus scrape target - one endpoint for the whole cluster
 curl http://localhost:7070/v1/metrics
 ```
 
@@ -397,7 +397,7 @@ huddle_node_fairness_score{node_id="web-01"} 0.94
 ```
 
 Per-node forwarded metrics (e.g. `fairness_score`, `inner_servers`) only appear
-when an agent actually reports them — absent metrics are absent, not zero.
+when an agent actually reports them - absent metrics are absent, not zero.
 
 Cluster health alerting:
 
@@ -414,7 +414,7 @@ master = MasterNode(
 
 ## Scheduler
 
-Thermal-fitness workload placement across nodes — same penguin rotation model
+Thermal-fitness workload placement across nodes - same penguin rotation model
 as the single-instance inner/outer ring, lifted to the cluster level:
 
 ```bash
@@ -449,7 +449,7 @@ master = MasterNode(
 
 ## Auto Scaler
 
-Monitors alive node count and scheduler heat, then fires callbacks when the cluster should grow or shrink. Wire the callbacks to your provisioning system — Kubernetes, Terraform, a cloud SDK, or a shell script. The autoscaler never provisions nodes itself.
+Monitors alive node count and scheduler heat, then fires callbacks when the cluster should grow or shrink. Wire the callbacks to your provisioning system - Kubernetes, Terraform, a cloud SDK, or a shell script. The autoscaler never provisions nodes itself.
 
 ```python
 from huddle_cluster_pkg import MasterNode, ClusterScheduler, ClusterAutoScaler
@@ -509,7 +509,7 @@ huddle-cluster nodes list --status alive,quarantined --limit 20 --offset 0
 curl "http://localhost:7070/v1/nodes?status=alive&limit=10&offset=0"
 ```
 
-Response includes `total`, `limit`, `offset` alongside `nodes` — plain
+Response includes `total`, `limit`, `offset` alongside `nodes` - plain
 `GET /v1/nodes` with no params behaves exactly as before.
 
 ---
@@ -523,7 +523,7 @@ http://localhost:7070/v1/openapi.json  # machine-readable spec
 ```
 
 The dashboard auto-refreshes every 3 seconds. If `api_keys` is configured,
-enter a key in the field at the top of the page — it's stored only in your
+enter a key in the field at the top of the page - it's stored only in your
 own browser's localStorage.
 
 ---
@@ -594,11 +594,11 @@ huddle-cluster master start --port 7070 \
 
 Notes:
 - If `circuit_breaker`, `rate_limiter`, or `canary` is present, a
-  `ClusterScheduler` is automatically built and wired with them — that's
+  `ClusterScheduler` is automatically built and wired with them - that's
   what makes `GET /v1/scheduler/next` actually apply their exclusion/
   weighting logic, not just expose their status endpoints.
 - Callback hooks (`on_trip`, `on_scale_up`, `on_weight_change`, etc.)
-  aren't configurable from JSON (they're Python functions) — CLI-started
+  aren't configurable from JSON (they're Python functions) - CLI-started
   features rely on the same internal `logger.info()`/`logger.warning()`
   calls those classes already make on every state change. Use the
   Python API directly (`MasterNode(..., circuit_breaker=ClusterCircuitBreaker(on_trip=...))`)
@@ -631,14 +631,14 @@ Notes:
 
 ## Rolling Updater
 
-Updates all cluster nodes one batch at a time with zero downtime. Provide an `update_fn` — the actual upgrade command — and the updater handles sequencing, health gating, and drain timing.
+Updates all cluster nodes one batch at a time with zero downtime. Provide an `update_fn` - the actual upgrade command - and the updater handles sequencing, health gating, and drain timing.
 
 ```python
 from huddle_cluster_pkg import MasterNode, ClusterRollingUpdater
 import subprocess
 
 def upgrade(node):
-    # SSH in, pull new image, restart — whatever your infra needs
+    # SSH in, pull new image, restart - whatever your infra needs
     subprocess.run(
         ["ansible-playbook", "upgrade.yml", f"--limit={node['address']}"],
         check=True,
@@ -687,7 +687,7 @@ curl -X POST http://localhost:7070/v1/rollout/resume
 curl -X POST http://localhost:7070/v1/rollout/abort   # stops now, no revert
 ```
 
-Health gate: if the alive ratio falls below `health_gate_ratio` before a batch, the rollout pauses automatically and resumes once the cluster recovers — preventing a cascading failure during an upgrade.
+Health gate: if the alive ratio falls below `health_gate_ratio` before a batch, the rollout pauses automatically and resumes once the cluster recovers - preventing a cascading failure during an upgrade.
 
 ---
 
@@ -753,7 +753,7 @@ dig @localhost -p 8053 api.cluster.local A
 
 ## High-Availability Master
 
-Run multiple masters with Raft-based leader election — no single point of failure.
+Run multiple masters with Raft-based leader election - no single point of failure.
 
 ```python
 from huddle_cluster_pkg import MasterNode, ClusterHA
@@ -790,9 +790,9 @@ curl http://master-1:7070/v1/ha/status
 
 **Leader writes, followers redirect.** Agents and clients that send writes (join, heartbeat, leave) to a follower get `HTTP 307` with `X-Leader-URL` and `{"leader_url": "..."}` in the body, so they can retry against the leader.
 
-**State replication.** The leader pushes a full registry snapshot to all followers every `sync_interval_sec`, *and* once immediately upon winning an election (as of v4.7.0) rather than waiting for the first periodic tick — this closes most of the staleness window right after a failover, when a second failure would otherwise be most costly. Followers serve read requests (`GET /v1/nodes`, `GET /v1/status`, etc.) from their local cache.
+**State replication.** The leader pushes a full registry snapshot to all followers every `sync_interval_sec`, *and* once immediately upon winning an election (as of v4.7.0) rather than waiting for the first periodic tick - this closes most of the staleness window right after a failover, when a second failure would otherwise be most costly. Followers serve read requests (`GET /v1/nodes`, `GET /v1/status`, etc.) from their local cache.
 
-**Failover.** When the leader stops, followers detect the missing heartbeat after `election_timeout_sec` and hold a new election. A 3-node cluster tolerates 1 failure; a 5-node cluster tolerates 2. A 2-node cluster cannot tolerate any failure — this is correct Raft behaviour, not a limitation of HuddleCluster.
+**Failover.** When the leader stops, followers detect the missing heartbeat after `election_timeout_sec` and hold a new election. A 3-node cluster tolerates 1 failure; a 5-node cluster tolerates 2. A 2-node cluster cannot tolerate any failure - this is correct Raft behaviour, not a limitation of HuddleCluster.
 
 ### Honest limitations
 
@@ -805,15 +805,15 @@ that means rather than calling it "hardened" and moving on:
   replicates the *entire current registry* on each sync tick (or
   immediately on election, since v4.7.0). Simpler, but it means there's
   no notion of "this specific write is durably committed to a majority"
-  — a write on the leader is visible to followers only at the next
+  - a write on the leader is visible to followers only at the next
   snapshot push, not synchronously as part of the write itself.
 - **No cluster membership changes.** `peers` is fixed at construction.
   Adding/removing a master requires restarting every node with an
-  updated peer list — there's no joint-consensus membership-change
+  updated peer list - there's no joint-consensus membership-change
   protocol.
 - **Term/vote are persisted (v4.5.0+), the registry snapshot is not
   (per-node, via `state_file` on `MasterNode` itself).** These are two
-  separate persistence mechanisms — see [Persistence](#persistence)
+  separate persistence mechanisms - see [Persistence](#persistence)
   above.
 - **Not independently audited or chaos-tested** against network
   partitions, clock skew, or Byzantine peers. Treat it as "meaningfully
@@ -865,7 +865,7 @@ Region-aware placement, narrowing the scheduler's pool when possible:
 ```python
 node = scheduler.pick(master.nodes(), preferred_region="us-east")
 # Returns a us-east node if any are alive; otherwise falls back to the
-# full cluster automatically — a regional outage degrades gracefully
+# full cluster automatically - a regional outage degrades gracefully
 # rather than dropping requests.
 ```
 
@@ -915,7 +915,7 @@ master    = MasterNode(port=7070, scheduler=scheduler, circuit_breaker=breaker)
 master.start()
 ```
 
-Agents forward `error_rate` via their paired `HuddleCluster` instance metrics. Nodes that do not forward this metric are always treated as healthy — the breaker only acts on evidence.
+Agents forward `error_rate` via their paired `HuddleCluster` instance metrics. Nodes that do not forward this metric are always treated as healthy - the breaker only acts on evidence.
 
 ```bash
 # All breaker states
@@ -1034,10 +1034,10 @@ curl -X POST http://localhost:7070/v1/canary/advance
 # Check status
 curl http://localhost:7070/v1/canary/status
 
-# Looks good — graduate
+# Looks good - graduate
 curl -X POST http://localhost:7070/v1/canary/promote
 
-# Something wrong — back to stable immediately
+# Something wrong - back to stable immediately
 curl -X POST http://localhost:7070/v1/canary/abort
 ```
 
@@ -1054,7 +1054,7 @@ curl -X POST http://localhost:7070/v1/canary/abort
 }
 ```
 
-Each `scheduler.pick()` routes probabilistically — `weight%` of calls go to the canary pool, the remainder to the stable pool — using the scheduler's existing thermal fitness scoring within each pool.
+Each `scheduler.pick()` routes probabilistically - `weight%` of calls go to the canary pool, the remainder to the stable pool - using the scheduler's existing thermal fitness scoring within each pool.
 
 ---
 
@@ -1065,7 +1065,7 @@ from huddle_cluster_pkg import MasterNode, ClusterObservability
 
 obs = ClusterObservability(
     service_name="huddle-cluster-prod",
-    otlp_endpoint="http://otel-collector:4318",   # optional — see below
+    otlp_endpoint="http://otel-collector:4318",   # optional - see below
 )
 master = MasterNode(port=7070, observability=obs)
 master.start()
@@ -1076,8 +1076,8 @@ single-line JSON instead of plain text (`ts`, `level`, `service`,
 `message`, plus `trace_id`/`node_id`/`fields` when present). Set
 `json_logs=False` to skip touching the logging config.
 
-**Distributed trace IDs.** Every request gets a trace ID — propagated
-from an `X-Trace-Id` request header if present, minted otherwise —
+**Distributed trace IDs.** Every request gets a trace ID - propagated
+from an `X-Trace-Id` request header if present, minted otherwise -
 echoed back on the response and attached to every log line and
 buffered event from that request.
 
@@ -1090,7 +1090,7 @@ curl https://master:7070/v1/observability/logs?limit=20&trace_id=abc123
 
 **OTLP export (optional).** As of v4.8.0, set `otlp_endpoint` to also
 push buffered events to any OTLP/HTTP-compatible collector (Jaeger,
-Tempo, an OpenTelemetry Collector, Grafana Cloud, etc.) — JSON encoding,
+Tempo, an OpenTelemetry Collector, Grafana Cloud, etc.) - JSON encoding,
 no `opentelemetry-*`/protobuf/grpc dependency required:
 
 ```python
@@ -1105,7 +1105,7 @@ Notes:
 - Export runs on a background thread, POSTing to
   `{otlp_endpoint}/v1/logs` as OTLP logs JSON on each flush interval,
   plus once more on `stop()` to flush anything pending.
-- Best-effort: a failed export is logged and retried next interval —
+- Best-effort: a failed export is logged and retried next interval -
   it never raises into request-handling code, and never drops events
   (they stay in the local buffer, subject to the normal `buffer_size`
   eviction, until a send succeeds).
@@ -1114,7 +1114,7 @@ Notes:
   itself.
 - Local trace IDs are 8 bytes (16 hex chars); OTLP's `traceId` field
   expects 16 bytes (32 hex chars), so they're left-padded with zeros on
-  export — collectors that validate length accept them, but don't
+  export - collectors that validate length accept them, but don't
   expect them to collide-resist the same way a full 16-byte ID would in
   a very high-volume, multi-service trace (HuddleCluster's trace IDs
   are scoped to a single master's request lifecycle, not a full
@@ -1206,9 +1206,9 @@ if not hmac.compare_digest(request.headers.get("X-Huddle-Signature", ""), expect
 
 ## Behaviour Highlights
 
-- **Dead detection** — a node is marked `dead` if no heartbeat arrives within `heartbeat_timeout_sec`. It auto-recovers to `alive` when heartbeats resume (or to `quarantined` if it has been flapping).
-- **Auto-rejoin** — if the master restarts and loses its registry, each agent re-registers itself within 3 × `heartbeat_interval` automatically.
-- **Fast shutdown** — `master.stop()` and `agent.stop()` both complete in under 100 ms.
+- **Dead detection** - a node is marked `dead` if no heartbeat arrives within `heartbeat_timeout_sec`. It auto-recovers to `alive` when heartbeats resume (or to `quarantined` if it has been flapping).
+- **Auto-rejoin** - if the master restarts and loses its registry, each agent re-registers itself within 3 × `heartbeat_interval` automatically.
+- **Fast shutdown** - `master.stop()` and `agent.stop()` both complete in under 100 ms.
 
 ---
 
@@ -1238,13 +1238,13 @@ curl http://localhost:7070/v1/nodes
 kubectl apply -f deploy/k8s/
 ```
 
-`deploy/k8s/master.yaml` — a single-replica Deployment (Recreate
+`deploy/k8s/master.yaml` - a single-replica Deployment (Recreate
 strategy, so two masters never write the same PVC concurrently),
 PersistentVolumeClaim for `--state-file`, and a Secret for the API key.
-`deploy/k8s/agent-daemonset.yaml` — one agent per node via DaemonSet,
+`deploy/k8s/agent-daemonset.yaml` - one agent per node via DaemonSet,
 using `spec.nodeName` as the agent ID.
 
-**Kubernetes (Helm, v4.14.0+) — deployed and verified against a real
+**Kubernetes (Helm, v4.14.0+) - deployed and verified against a real
 cluster:**
 
 ```bash
@@ -1255,14 +1255,14 @@ helm install my-huddlecluster deploy/helm/huddlecluster \
 
 This chart has been installed against a real Kubernetes cluster
 (Docker Desktop's built-in Kubernetes, single-node) with `helm install`
-— not just `helm template`/`helm lint`. Both the master Deployment and
+- not just `helm template`/`helm lint`. Both the master Deployment and
 agent DaemonSet Pods reached `Running`/`Ready`, the readiness probe
 against `/v1/health` passed, the PVC bound, and the agent joined the
 master over real cluster networking and was heartbeating (confirmed
 via `kubectl port-forward` + `GET /v1/nodes` showing `status: alive`
-with an incrementing `heartbeat_count`). That end-to-end path — build
+with an incrementing `heartbeat_count`). That end-to-end path - build
 image, `helm install`, master+agent Pods come up, agent joins and
-heartbeats — is the part of this chart with the strongest evidence
+heartbeats - is the part of this chart with the strongest evidence
 behind it.
 
 **Not yet verified against a real cluster** (renders correctly via
@@ -1272,12 +1272,12 @@ StatefulSet/Secret-mount mechanics hasn't been exercised): HA mode
 (`master.ha.enabled=true`), TLS (`master.tls.enabled=true`), and the
 `--features`/`master.features` wiring running inside a Pod. See
 `deploy/helm/huddlecluster/README.md`'s "Verification status" section
-for the current, up-to-date picture — check there before relying on
+for the current, up-to-date picture - check there before relying on
 those specific paths in production.
 
 Covers everything the plain manifests do, plus:
 
-- **HA mode** — `--set master.ha.enabled=true` (and
+- **HA mode** - `--set master.ha.enabled=true` (and
   `master.ha.replicaCount`, default 3) deploys the master as a
   StatefulSet instead of a single-replica Deployment, with each Pod
   computing its own `node_id`/`peers` at container startup from
@@ -1285,13 +1285,13 @@ Covers everything the plain manifests do, plus:
   works without any manual per-replica configuration
 - **Every `--features` (v4.13.0) feature** configurable straight from
   `values.yaml`'s `master.features` block (circuit breaker, rate
-  limiter, canary, autoscaler, service discovery, observability) —
+  limiter, canary, autoscaler, service discovery, observability) -
   same schema as the CLI `--features` JSON described above
 - API keys mounted from a Secret and read by a wrapper entrypoint
   script rather than baked into Pod args, so they don't show up in
   `kubectl describe pod`/`kubectl get pod -o yaml`
 - TLS via `master.tls.existingSecret` (the chart deliberately does
-  **not** auto-generate a self-signed cert — bring your own via
+  **not** auto-generate a self-signed cert - bring your own via
   `kubectl create secret tls` or cert-manager; the chart's template
   validation fails fast with a clear message if you enable TLS without
   pointing at a secret)
@@ -1303,29 +1303,29 @@ copy-pasteable local-trial recipe against Docker Desktop Kubernetes
 `image.pullPolicy`: `Never` looked like the "correct" setting for a
 purely local image but was observed failing (`ErrImageNeverPull`)
 against Docker Desktop's containerd-backed Kubernetes even with the
-image genuinely present locally — `IfNotPresent` is what actually
+image genuinely present locally - `IfNotPresent` is what actually
 worked.
 
 **Graceful shutdown matters for all three of the above:** `docker stop`
-and Kubernetes pod termination send `SIGTERM`, not `SIGINT` (Ctrl-C) —
+and Kubernetes pod termination send `SIGTERM`, not `SIGINT` (Ctrl-C) -
 the CLI (v4.9.0+) translates `SIGTERM` into the same graceful-stop
 path, so `--state-file` gets a final flush before the process exits.
 `terminationGracePeriodSeconds` in the Deployment/StatefulSet/DaemonSet
 gives that shutdown time to complete rather than being hard-killed.
 
-**What this deployment setup does *not* give you** — same honesty as
+**What this deployment setup does *not* give you** - same honesty as
 elsewhere in this doc:
-- No image published to a registry — `image.repository`/`image.tag`
+- No image published to a registry - `image.repository`/`image.tag`
   (or `image: huddlecluster:latest` in the plain manifests) assumes you
   build and push it yourself
 - HA mode, TLS, and `--features` haven't specifically been verified
-  running inside a real cluster yet (see above) — only the base
+  running inside a real cluster yet (see above) - only the base
   single-master + agent DaemonSet path has
 - No network policies, pod security context beyond the chart's
-  defaults, or ingress/TLS-at-the-edge configuration — bring your own
+  defaults, or ingress/TLS-at-the-edge configuration - bring your own
   per your cluster's standards
 - Not load-tested at Kubernetes scale (hundreds of agent Pods against
-  one master) — the [WAN / high-latency benchmark](#running-benchmarks)
+  one master) - the [WAN / high-latency benchmark](#running-benchmarks)
   below is Docker-bridge/local only, not a K8s-scale validation
 
 ---
@@ -1365,19 +1365,19 @@ python benchmarks/benchmark_wan.py
 ### WAN / high-latency benchmark
 
 `benchmark_http.py` validates against real HTTP servers, but on loopback
-— tight, low-jitter latencies (12-22ms), not WAN. `benchmark_wan.py`
+- tight, low-jitter latencies (12-22ms), not WAN. `benchmark_wan.py`
 runs the same kind of comparison against upstream servers configured
 with region-realistic one-way latency (8ms same-region up to 110ms
 cross-continent), jitter proportional to latency, and a small rate of
 simulated packet loss, to check whether adaptive routing still helps
 once individual servers are meaningfully slower and less predictable.
 
-**Be precise about what this does and doesn't validate** — full
+**Be precise about what this does and doesn't validate** - full
 reasoning is in the script's docstring, but briefly:
 - It's **application-level** latency simulation (each upstream server
   sleeps a randomised duration before responding), not kernel-level
   `tc netem`. netem would be more realistic but needs root +
-  CAP_NET_ADMIN + the `sch_netem` kernel module — not guaranteed in a
+  CAP_NET_ADMIN + the `sch_netem` kernel module - not guaranteed in a
   sandboxed/CI container (confirmed unavailable in the container this
   was developed in). `--use-netem` attempts it and falls back with a
   warning if unavailable.
@@ -1397,7 +1397,7 @@ Sample result from one run (`--n 300`, 1% simulated loss per request,
 | HuddleCluster | 327.0ms | 465.0ms | 524.8ms | 326.9ms |
 
 P95 was ~27% lower for HuddleCluster in that run. Numbers vary between
-runs due to randomised jitter/loss — that's real variance, not a typo;
+runs due to randomised jitter/loss - that's real variance, not a typo;
 re-run it yourself rather than treating the table above as a
 guaranteed result.
 
@@ -1424,33 +1424,33 @@ git push origin v3.0.0
 
 ## Roadmap
 
-**Level 2 — Production Ready (complete)**
+**Level 2 - Production Ready (complete)**
 Auto recovery · Prometheus metrics · RBAC/auth · Web dashboard · REST API expansion
 
-**Level 3 — Kubernetes/Swarm-grade (complete)**
-- [x] Scheduler — thermal-fitness workload placement — v3.0.0
-- [x] Auto scaling — ClusterAutoScaler with heat + node-count signals — v3.1.0
-- [x] Rolling updates — ClusterRollingUpdater with health gate — v3.2.0
-- [x] Service discovery — health-aware registry, metadata-driven, DNS responder — v3.3.0
-- [x] High-availability master — simplified Raft leader election + state replication — v3.4.0
-- [x] Multi-region support — cross-datacenter topology, region-aware scheduling — v3.5.0
+**Level 3 - Kubernetes/Swarm-grade (complete)**
+- [x] Scheduler - thermal-fitness workload placement - v3.0.0
+- [x] Auto scaling - ClusterAutoScaler with heat + node-count signals - v3.1.0
+- [x] Rolling updates - ClusterRollingUpdater with health gate - v3.2.0
+- [x] Service discovery - health-aware registry, metadata-driven, DNS responder - v3.3.0
+- [x] High-availability master - simplified Raft leader election + state replication - v3.4.0
+- [x] Multi-region support - cross-datacenter topology, region-aware scheduling - v3.5.0
 
-**Level 4 — Observability & Control Plane (complete)**
-- [x] Circuit breaker — error-rate-based automatic trip/reset, scheduler exclusion — v4.0.0
-- [x] Rate limiter — per-node token bucket, burst protection, scheduler exclusion — v4.1.0
-- [x] Canary deployment — weight-based traffic splitting, start/advance/promote/abort — v4.2.0
-- [x] Observability — structured JSON logging, distributed trace IDs — v4.3.0
+**Level 4 - Observability & Control Plane (complete)**
+- [x] Circuit breaker - error-rate-based automatic trip/reset, scheduler exclusion - v4.0.0
+- [x] Rate limiter - per-node token bucket, burst protection, scheduler exclusion - v4.1.0
+- [x] Canary deployment - weight-based traffic splitting, start/advance/promote/abort - v4.2.0
+- [x] Observability - structured JSON logging, distributed trace IDs - v4.3.0
 
-**Level 5 — Production Hardening (complete, with honestly-noted partial items)**
-- [x] TLS/HTTPS + mTLS, threaded HTTP server — v4.4.0
-- [x] State persistence — HA term/vote + node registry survive restarts — v4.5.0
-- [x] mTLS node identity — client cert CN recorded on join — v4.6.0
-- [x] HA failover staleness fix + documented Raft limitations — v4.7.0 (partial — still a simplified, non-log-based Raft, see [Honest limitations](#honest-limitations))
-- [x] OTLP log export (Jaeger/Tempo/OTel Collector compatible) — v4.8.0
-- [x] Docker + Kubernetes deployment manifests, SIGTERM graceful shutdown fix — v4.9.0
-- [x] WAN-latency simulation benchmark — v4.10.0 (partial — simulated on one host, not real multi-region, see [WAN / high-latency benchmark](#wan--high-latency-benchmark))
-- [x] Agent-side TLS trust configuration (`tls_verify`/`tls_ca_certs`/mTLS client certs) — v4.11.0
-- [x] Autoscaler status-reporting fix (`last_decision`/`last_reason` during cooldown) — v4.12.0
-- [x] CLI `--features` — circuit breaker/rate limiter/canary/autoscaler/service discovery/observability/HA all configurable without writing Python — v4.13.0
-- [x] Helm chart — v4.14.0. Base path (single master + agent DaemonSet) deployed and verified against a real Kubernetes cluster; HA/TLS/`--features` modes render correctly but haven't specifically been verified running inside a cluster yet — see [Deployment](#deployment)
-- [x] Fine-grained RBAC — 20 permission scopes across every REST resource, `admin`/`viewer` roles kept as backward-compatible scope bundles — v4.15.0
+**Level 5 - Production Hardening (complete, with honestly-noted partial items)**
+- [x] TLS/HTTPS + mTLS, threaded HTTP server - v4.4.0
+- [x] State persistence - HA term/vote + node registry survive restarts - v4.5.0
+- [x] mTLS node identity - client cert CN recorded on join - v4.6.0
+- [x] HA failover staleness fix + documented Raft limitations - v4.7.0 (partial - still a simplified, non-log-based Raft, see [Honest limitations](#honest-limitations))
+- [x] OTLP log export (Jaeger/Tempo/OTel Collector compatible) - v4.8.0
+- [x] Docker + Kubernetes deployment manifests, SIGTERM graceful shutdown fix - v4.9.0
+- [x] WAN-latency simulation benchmark - v4.10.0 (partial - simulated on one host, not real multi-region, see [WAN / high-latency benchmark](#wan--high-latency-benchmark))
+- [x] Agent-side TLS trust configuration (`tls_verify`/`tls_ca_certs`/mTLS client certs) - v4.11.0
+- [x] Autoscaler status-reporting fix (`last_decision`/`last_reason` during cooldown) - v4.12.0
+- [x] CLI `--features` - circuit breaker/rate limiter/canary/autoscaler/service discovery/observability/HA all configurable without writing Python - v4.13.0
+- [x] Helm chart - v4.14.0. Base path (single master + agent DaemonSet) deployed and verified against a real Kubernetes cluster; HA/TLS/`--features` modes render correctly but haven't specifically been verified running inside a cluster yet - see [Deployment](#deployment)
+- [x] Fine-grained RBAC - 20 permission scopes across every REST resource, `admin`/`viewer` roles kept as backward-compatible scope bundles - v4.15.0

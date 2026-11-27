@@ -1,10 +1,3 @@
-"""
-Tests for RedisBackend (v1.4.0).
-
-Uses fakeredis for in-memory Redis simulation -- no real Redis server needed.
-Falls back to unittest.mock if fakeredis is not available.
-"""
-
 import json
 import threading
 import time
@@ -16,8 +9,6 @@ pytest.importorskip("redis", reason="redis package is required for RedisBackend 
 from huddle_cluster import create_cluster
 from huddle_cluster_pkg.backends_redis import RedisBackend
 
-
-# Use fakeredis if available, otherwise mock
 
 try:
     import fakeredis
@@ -32,7 +23,6 @@ def _make_backend() -> RedisBackend:
     if _HAS_FAKEREDIS:
         backend._client = fakeredis.FakeRedis(decode_responses=True)
     else:
-        # Build a minimal dict-backed mock that handles get/set/setex/delete/exists/ttl
         from unittest.mock import MagicMock
         store = {}
 
@@ -98,7 +88,6 @@ class TestSaveLoad(unittest.TestCase):
         servers["s1"].rotation_count = 42
         self.backend.save(self.cluster)
 
-        # Reset
         servers["s1"].rotation_count = 0
         self.backend.load(self.cluster)
 
@@ -136,7 +125,6 @@ class TestSaveLoad(unittest.TestCase):
     def test_load_skips_unknown_servers(self):
         self.backend.save(self.cluster)
 
-        # New cluster with only s1 -- s2 entry should be skipped
         c2 = create_cluster([("s1", "127.0.0.1", 8001)])
         c2.start()
         try:
@@ -182,8 +170,6 @@ class TestTTL(unittest.TestCase):
             backend.save(cluster)
             self.assertTrue(backend.exists())
             ttl = backend._client.ttl("test:ttl")
-            # ttl >= 0 means an expiry is set (0 = expiring now, positive = seconds remaining)
-            # ttl == -1 means no expiry set (which would be a bug)
             self.assertGreaterEqual(ttl, 0,
                 f"Expected TTL >= 0 (expiry set), got {ttl}")
         finally:
@@ -211,12 +197,12 @@ class TestAutoSync(unittest.TestCase):
             self.backend.start_auto_sync(self.cluster, direction="push")
 
     def test_stop_safe_when_not_running(self):
-        self.backend.stop_auto_sync()  # must not raise
+        self.backend.stop_auto_sync()
 
     def test_stop_twice(self):
         self.backend.start_auto_sync(self.cluster, interval_sec=60.0)
         self.backend.stop_auto_sync()
-        self.backend.stop_auto_sync()  # must not raise
+        self.backend.stop_auto_sync()
 
     def test_auto_save_eventually_writes_key(self):
         self.backend.start_auto_sync(
@@ -278,13 +264,12 @@ class TestConcurrentSave(unittest.TestCase):
         cluster.stop()
         self.assertEqual(errors, [], f"Errors: {errors}")
 
-        # Final key must be valid JSON
         raw = backend._client.get("test:huddle:state")
         self.assertIsNotNone(raw)
         json.loads(raw)
 
 
-import unittest.mock  # ensure available for TestImportError
+import unittest.mock
 
 if __name__ == "__main__":
     unittest.main()

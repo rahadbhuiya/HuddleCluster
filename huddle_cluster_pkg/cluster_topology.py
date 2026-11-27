@@ -1,23 +1,5 @@
 """
-HuddleCluster — Real-Time Cluster Topology Graph & Visualizer Engine
-=====================================================================
-v4.31.0
-
-Provides cluster-wide topology graph generation, real-time status mapping,
-and multi-format rendering (JSON, ASCII art, and Graphviz DOT) for CLI
-diagnostics and dashboard observability.
-
-Features:
-  - ClusterTopologyGraph: Graph model representing nodes, regions, links, and thermal tiers.
-  - Multi-format rendering:
-      * ASCII tree / grid visualization for terminal CLI.
-      * Structured JSON format for web UI graphs.
-      * Graphviz DOT notation for topology diagram generation.
-  - Dynamic link latency overlay and health-status coloring.
-
-Author : Rahad Bhuiya
-Version: 4.31.0
-License: MIT
+Cluster topology graph generation in JSON, ASCII, and Graphviz DOT formats.
 """
 
 from __future__ import annotations
@@ -35,9 +17,9 @@ class TopologyNode:
     """Represents a node in the cluster topology graph."""
     node_id: str
     region: str = "default"
-    role: str = "worker"  # 'leader', 'follower', 'candidate', 'worker'
-    thermal_tier: str = "core"  # 'core', 'mid', 'outer', 'evicted'
-    status: str = "healthy"  # 'healthy', 'degraded', 'dead', 'quarantined'
+    role: str = "worker"
+    thermal_tier: str = "core"
+    status: str = "healthy"
     temperature_c: float = 40.0
     active_connections: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -50,7 +32,7 @@ class TopologyLink:
     target_id: str
     latency_ms: float = 1.0
     packet_loss_pct: float = 0.0
-    status: str = "healthy"  # 'healthy', 'degraded', 'down'
+    status: str = "healthy"
 
 
 class ClusterTopologyGraph:
@@ -90,7 +72,6 @@ class ClusterTopologyGraph:
     def remove_node(self, node_id: str) -> Optional[TopologyNode]:
         node = self._nodes.pop(node_id, None)
         if node:
-            # Remove any linked edges
             links_to_remove = [
                 k for k, link in self._links.items()
                 if link.source_id == node_id or link.target_id == node_id
@@ -128,9 +109,6 @@ class ClusterTopologyGraph:
         return list(self._links.values())
 
 
-    # Export Formats
-
-
     def to_dict(self) -> Dict[str, Any]:
         """Export topology graph as structured dictionary."""
         return {
@@ -149,7 +127,6 @@ class ClusterTopologyGraph:
         """Export topology graph in Graphviz DOT format."""
         lines = [f'digraph "{self.cluster_name}" {{', '  rankdir="LR";']
 
-        # Group by region
         regions: Dict[str, List[TopologyNode]] = {}
         for node in self._nodes.values():
             regions.setdefault(node.region, []).append(node)

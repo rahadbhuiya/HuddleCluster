@@ -20,10 +20,6 @@ from huddle_cluster_pkg.cluster_observability import (
 )
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -57,10 +53,6 @@ def _post(port, path, payload=None):
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         return json.loads(e.read())
-
-
-
-# Unit tests — trace context
 
 
 class TestTraceContext:
@@ -97,9 +89,6 @@ class TestTraceContext:
         obs.start_trace(None)
         obs.end_trace()
         assert current_trace_id() is None
-
-
-# Unit tests — event buffer
 
 
 class TestEventBuffer:
@@ -162,7 +151,6 @@ class TestEventBuffer:
         for i in range(20):
             obs.record_event(f"e{i}")
         assert len(obs.events(limit=100)) == 5
-        # oldest events evicted — most recent 5 remain
         names = [e["event"] for e in obs.events(limit=100)]
         assert names == [f"e{i}" for i in range(15, 20)]
 
@@ -179,9 +167,6 @@ class TestEventBuffer:
         assert summary["events_buffered"] == 2
         assert len(summary["recent_events"]) == 2
         assert summary["json_logs"] is False
-
-
-# Unit tests — JSON log formatter
 
 
 class TestJsonLogFormatter:
@@ -228,7 +213,7 @@ class TestConfigureLogging:
         obs.configure_logging(name)
         target = logging.getLogger(name)
         handler_count = len(target.handlers)
-        obs.configure_logging(name)   # second call should no-op
+        obs.configure_logging(name)
         assert len(target.handlers) == handler_count
 
     def test_configure_logging_installs_json_formatter(self):
@@ -237,9 +222,6 @@ class TestConfigureLogging:
         obs.configure_logging(name)
         target = logging.getLogger(name)
         assert any(isinstance(h.formatter, JsonLogFormatter) for h in target.handlers)
-
-
-# HTTP integration
 
 
 @pytest.fixture

@@ -1,34 +1,4 @@
-"""
-fastapi_example.py — FastAPI integration for HuddleCluster
-===========================================================
-Demonstrates how to wire HuddleCluster into a FastAPI application as a
-transparent load-balancing middleware layer.
-
-Architecture
-------------
-                    ┌─────────────────────────────┐
-  Client Request ──►│  FastAPI (this file)        │
-                    │  POST /request              │
-                    │   └─► HuddleCluster         │
-                    │        └─► inner server     │──► upstream proxy
-                    │  GET  /health               │
-                    │  POST /admin/evict/{id}     │
-                    └─────────────────────────────┘
-
-Running
--------
-    pip install fastapi uvicorn httpx
-    uvicorn fastapi_example:app --reload --port 8000
-
-Endpoints
----------
-  GET  /health               → cluster health report
-  GET  /servers              → all registered servers
-  POST /request              → route a request to the next inner-ring server
-  POST /admin/evict/{id}     → manually evict a server to the outer ring
-  POST /admin/add            → add a new server at runtime
-  DELETE /admin/remove/{id}  → remove a server from the cluster
-"""
+"""fastapi_example.py - FastAPI integration for HuddleCluster"""
 
 from __future__ import annotations
 
@@ -50,11 +20,6 @@ from huddle_cluster import HuddleCluster, Server, ServerMetrics, create_cluster
 log = logging.getLogger("huddle.fastapi")
 
 
-
-# Cluster Setup
-
-
-# Seed servers — replace with your real backend addresses
 SEED_SERVERS = [
     ("backend-1", "10.0.1.1", 9000),
     ("backend-2", "10.0.1.2", 9000),
@@ -65,25 +30,14 @@ SEED_SERVERS = [
 
 
 def _build_metrics_updater():
-    """
-    Real-world metrics updater.
-
-    Replace the simulated values below with actual calls to your
-    metrics provider (Prometheus, Datadog, CloudWatch, etc.).
-
-    Example using Prometheus:
-        response = requests.get(f"http://{server.host}:{server.port}/metrics")
-        parsed = parse_prometheus(response.text)
-        server.metrics.cpu_usage = parsed["process_cpu_seconds_total"]
-    """
+    """Real-world metrics updater."""
     def updater(server: Server) -> None:
-        #  SIMULATED ── replace with real metrics collection 
         server.metrics.cpu_usage    = random.uniform(0.0, 0.95)
         server.metrics.memory_usage = random.uniform(0.1, 0.80)
         server.metrics.active_connections = random.randint(0, 500)
         server.metrics.avg_response_ms    = random.uniform(10, 800)
         server.metrics.error_rate         = random.uniform(0.0, 0.05)
-        server.metrics.is_healthy         = random.random() > 0.05   # 95 % healthy
+        server.metrics.is_healthy         = random.random() > 0.05
         
     return updater
 
@@ -94,11 +48,9 @@ def _build_rotation_callback():
             "Rotation event | server=%s  direction=%s  reason=%s  temp=%.3f",
             event.server_id, event.direction, event.reason, event.temperature,
         )
-        # Hook into your alerting / PagerDuty / Slack webhook here
     return on_rotation
 
 
-# Cluster singleton — created at startup
 cluster: HuddleCluster = create_cluster(
     server_addresses=SEED_SERVERS,
     heat_threshold=0.75,
@@ -110,10 +62,6 @@ cluster: HuddleCluster = create_cluster(
     metrics_updater=_build_metrics_updater(),
     on_rotation=_build_rotation_callback(),
 )
-
-
-
-# App Lifecycle
 
 
 @asynccontextmanager
@@ -134,10 +82,6 @@ app = FastAPI(
 )
 
 
-
-# Middleware — optional per-request latency logging
-
-
 @app.middleware("http")
 async def log_latency(request: Request, call_next):
     start = time.perf_counter()
@@ -146,10 +90,6 @@ async def log_latency(request: Request, call_next):
     log.debug("%-6s %-40s  %.1f ms  %d",
               request.method, request.url.path, elapsed_ms, response.status_code)
     return response
-
-
-
-# Pydantic schemas
 
 
 class AddServerRequest(BaseModel):
@@ -161,10 +101,6 @@ class AddServerRequest(BaseModel):
 
 class RequestBody(BaseModel):
     payload: dict = {}
-
-
-
-# Routes
 
 
 @app.get("/health", summary="Cluster health report")
@@ -209,12 +145,7 @@ async def proxy_request(body: RequestBody):
     upstream_url = f"http://{server.host}:{server.port}/handle"
 
     try:
-        #  In production: actually proxy here 
-        # async with httpx.AsyncClient(timeout=5.0) as client:
-        #     resp = await client.post(upstream_url, json=body.payload)
-        #     return resp.json()
-        #  SIMULATED response for demo 
-        await asyncio.sleep(random.uniform(0.01, 0.05))   # simulate latency
+        await asyncio.sleep(random.uniform(0.01, 0.05))
         return {
             "routed_to":   server.id,
             "upstream_url": upstream_url,
@@ -225,7 +156,7 @@ async def proxy_request(body: RequestBody):
 
     except httpx.RequestError as exc:
         log.warning("Upstream %s unreachable: %s", server.id, exc)
-        server.metrics.is_healthy = False   # mark for health-fail eviction
+        server.metrics.is_healthy = False
         raise HTTPException(status_code=502, detail=f"Upstream {server.id} unreachable")
 
 
@@ -262,10 +193,6 @@ async def admin_remove(server_id: str):
     if not success:
         raise HTTPException(status_code=404, detail=f"Server {server_id!r} not found")
     return {"removed": server_id}
-
-
-
-# Dev entry-point
 
 
 if __name__ == "__main__":

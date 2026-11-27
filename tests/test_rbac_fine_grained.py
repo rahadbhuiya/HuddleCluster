@@ -1,14 +1,3 @@
-"""
-Tests for fine-grained RBAC permission scopes (v4.15.0) —
-huddle_cluster_pkg.cluster_master's _resolve_api_key_permissions() and
-scope-based _check_auth().
-
-Covers: custom scope lists alongside the legacy "admin"/"viewer" role
-strings, validation/fail-fast behavior, and real HTTP requests proving
-a key with only specific scopes can do exactly what it was granted and
-nothing else.
-"""
-
 import json
 import time
 import urllib.error
@@ -52,9 +41,6 @@ def _post(port, path, payload, api_key=None):
             return r.getcode(), json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
-
-
-# Unit tests — _resolve_api_key_permissions
 
 
 class TestResolveApiKeyPermissions:
@@ -111,9 +97,6 @@ class TestResolveApiKeyPermissions:
         assert all(p.endswith(":read") for p in _BUILTIN_ROLES["viewer"])
 
 
-# Construction-time fail-fast
-
-
 class TestConstructionValidation:
     def test_master_construction_fails_fast_on_unknown_role(self):
         with pytest.raises(ValueError, match="unknown role"):
@@ -124,13 +107,8 @@ class TestConstructionValidation:
             MasterNode(port=_free_port(), api_keys={"k": ["not:a:real:scope"]})
 
     def test_master_construction_succeeds_with_valid_scopes(self):
-        # Should not raise
         m = MasterNode(port=_free_port(), api_keys={"k": ["nodes:read"]})
         assert m is not None
-
-
-# HTTP integration — a key with a narrow scope list can do exactly
-# what it was granted, nothing more
 
 
 class TestFineGrainedHTTP:
@@ -176,14 +154,12 @@ class TestFineGrainedHTTP:
     def test_canary_controller_can_read_and_control_canary(self, master):
         code, body = _post(master.port, "/canary/start", {"weight": 5},
                             api_key="canary-controller")
-        # 503 if canary feature isn't enabled on this master (it isn't,
-        # in this fixture) — that's fine, the point is it's NOT a 401/403
         assert code != 401
         assert code != 403
 
         with pytest.raises(urllib.error.HTTPError) as exc:
             _get(master.port, "/status", api_key="canary-controller")
-        assert exc.value.code == 403   # status:read wasn't granted
+        assert exc.value.code == 403
 
     def test_breaker_resetter_can_reset_but_not_read(self, master):
         code, body = _post(master.port, "/breakers/some-node/reset", {},
@@ -193,14 +169,12 @@ class TestFineGrainedHTTP:
 
         with pytest.raises(urllib.error.HTTPError) as exc:
             _get(master.port, "/breakers", api_key="breaker-resetter")
-        assert exc.value.code == 403   # breakers:read wasn't granted
+        assert exc.value.code == 403
 
     def test_legacy_admin_role_still_has_full_access(self, master):
         for path in ("/status", "/nodes"):
             result = _get(master.port, path, api_key="full-admin")
             assert result is not None
-        # /metrics is Prometheus text exposition, not JSON — just
-        # confirm the admin key can reach it (no 401/403).
         url = f"http://127.0.0.1:{master.port}/v1/metrics"
         req = urllib.request.Request(url)
         req.add_header("Authorization", "Bearer full-admin")

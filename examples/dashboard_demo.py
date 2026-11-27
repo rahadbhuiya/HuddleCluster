@@ -1,18 +1,8 @@
-"""
-HuddleCluster Dashboard Demo
-
-Run this script from the project root:
-    python examples/dashboard_demo.py
-
-Then open http://127.0.0.1:8888 in your browser.
-Press Ctrl+C to stop.
-"""
+"""HuddleCluster Dashboard Demo"""
 
 import os
 import sys
 
-# Ensure the project root is on sys.path so the local huddle_cluster.py
-# is imported instead of any installed (older) package version.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import random
@@ -30,9 +20,8 @@ def simulate_traffic(cluster, stop_event):
             time.sleep(0.1)
             continue
 
-        # Simulate latency: most requests fast, some slow
         latency_ms = random.gauss(15, 3)
-        if random.random() < 0.05:          # 5% chance of slow request
+        if random.random() < 0.05:
             latency_ms = random.gauss(200, 20)
 
         cluster.record_latency(server, max(1.0, latency_ms))
@@ -48,13 +37,11 @@ def simulate_load_spike(cluster, stop_event):
         if not servers or stop_event.is_set():
             continue
 
-        # Pick a random inner server and heat it up
         s = random.choice(servers)
         print(f"  Spiking {s.id} ...")
         s.metrics.cpu_usage    = random.uniform(0.85, 0.98)
         s.metrics.memory_usage = random.uniform(0.80, 0.95)
 
-        # Hold the spike for a few seconds then cool down
         time.sleep(3)
         if not stop_event.is_set():
             s.metrics.cpu_usage    = random.uniform(0.10, 0.25)
@@ -82,11 +69,9 @@ if __name__ == "__main__":
     )
     cluster.start(rotation_interval_sec=2.0)
 
-    # Start dashboard on port 8888
     port = cluster.serve_dashboard(port=8888)
     print(f"Dashboard:    http://127.0.0.1:{port}")
 
-    # Start admin API on port 9000
     admin_port = cluster.serve_admin(port=9000)
     print(f"Admin API:    http://127.0.0.1:{admin_port}/admin/health")
     print()
@@ -100,7 +85,6 @@ if __name__ == "__main__":
 
     stop_event = threading.Event()
 
-    # Start background traffic simulation threads
     traffic_thread = threading.Thread(
         target=simulate_traffic, args=(cluster, stop_event), daemon=True
     )

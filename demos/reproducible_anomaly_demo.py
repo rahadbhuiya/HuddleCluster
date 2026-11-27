@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""
-HuddleCluster — 1-Minute Reproducible Anomaly & Latency Shielding Demo
-======================================================================
-Demonstrates in real time how HuddleCluster detects relative latency anomalies,
-thermally evicts a degraded node to the outer ring, shields p99 latency,
-and safely rotates it back after cooling — compared directly against
-traditional Naive Round-Robin load balancing.
-
-Usage:
-    python demos/reproducible_anomaly_demo.py          # standard interactive demo (~12s)
-    python demos/reproducible_anomaly_demo.py --fast   # fast verification run (~1s)
-
-Author : Rahad Bhuiya
-License: MIT
-"""
+"""HuddleCluster - 1-Minute Reproducible Anomaly & Latency Shielding Demo"""
 
 import argparse
 import logging
@@ -23,12 +9,10 @@ import sys
 import time
 from typing import Dict, List
 
-# Ensure parent directory is in sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from huddle_cluster import HuddleCluster, Server
 
-# Suppress internal debug/info logs during demo presentation
 logging.disable(logging.INFO)
 logging.getLogger("huddle").setLevel(logging.WARNING)
 logging.getLogger("HuddleCluster").setLevel(logging.WARNING)
@@ -57,9 +41,7 @@ class SimulatedBackend:
 
     def query(self) -> float:
         if self.degraded:
-            # High-latency anomaly with jitter (e.g. GC pause, GPU memory thrashing)
             return random.uniform(260.0, 310.0)
-        # Normal healthy service response: 10ms to 16ms
         return max(4.0, random.gauss(self.base_latency_ms, 2.0))
 
 
@@ -94,7 +76,6 @@ def run_demo(fast: bool = False):
 
     servers = [Server(id=name, host=f"10.0.0.{i+1}", port=8080) for i, name in enumerate(node_names)]
 
-    # 1. HuddleCluster balancer
     hc = HuddleCluster(
         heat_threshold=0.55,
         cool_threshold=0.30,
@@ -107,7 +88,6 @@ def run_demo(fast: bool = False):
     for s in servers:
         hc.add_server(s, force_inner=True)
 
-    # 2. Naive Round-Robin balancer
     rr = RoundRobinBalancer(servers)
 
     rr_latencies: List[float] = []
@@ -124,7 +104,6 @@ def run_demo(fast: bool = False):
     print("-" * 80)
 
     for tick in range(1, total_ticks + 1):
-        # Trigger or heal anomaly
         if tick == anomaly_start:
             backends["srv-gamma"].degraded = True
             event_text = "[!] INJECT: srv-gamma degraded (280ms+)"
@@ -140,14 +119,12 @@ def run_demo(fast: bool = False):
         requests_per_tick = 50
 
         for _ in range(requests_per_tick):
-            # 1. Route via Round-Robin
             rr_srv = rr.pick()
             rr_lat = backends[rr_srv.id].query()
             rr_latencies.append(rr_lat)
             if rr_lat > 50.0:
                 rr_slow_hits += 1
 
-            # 2. Route via HuddleCluster
             hc_srv = hc.get_server()
             if not hc_srv:
                 hc_srv = servers[0]
@@ -157,19 +134,15 @@ def run_demo(fast: bool = False):
             if hc_lat > 50.0:
                 hc_slow_hits += 1
 
-            # Provide latency feedback to HuddleCluster
             hc.record_latency(hc_srv, hc_lat)
 
-        # Synthetic health probe for resting outer ring nodes (simulates active health check probes)
         for s in list(hc._outer_ring):
             for _ in range(10):
                 probe_lat = backends[s.id].query()
                 hc.record_latency(s, probe_lat)
 
-        # Execute thermal rotation step
         hc.rotate()
 
-        # Gather state
         inner_ids = [s.id for s in hc._inner_ring]
         outer_ids = [s.id for s in hc._outer_ring]
 
@@ -185,7 +158,6 @@ def run_demo(fast: bool = False):
     print("-" * 80)
     print()
 
-    # Calculate statistics
     rr_count = len(rr_latencies)
     hc_count = len(hc_latencies)
 

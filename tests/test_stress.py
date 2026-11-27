@@ -1,15 +1,3 @@
-"""
-test_stress.py — Load & chaos tests for HuddleCluster
-======================================================
-Tests cover:
-  - High-concurrency request routing (thread safety)
-  - Rapid fluctuating metrics (no deadlock / crash)
-  - Mass server registration and removal
-  - Background rotation daemon under load
-  - Chaos: random health toggles + metric spikes
-  - Long-run fairness convergence
-"""
-
 import random
 import threading
 import time
@@ -21,10 +9,6 @@ from huddle_cluster import (
     ServerMetrics,
     create_cluster,
 )
-
-
-
-# Helpers
 
 
 def _make_server(sid: str) -> Server:
@@ -43,12 +27,8 @@ def _cluster(n_inner=5, **kw) -> HuddleCluster:
     return HuddleCluster(**kw)
 
 
-
-# Stress Tests
-
-
 class TestConcurrentGetServer(unittest.TestCase):
-    """Many threads calling get_server() simultaneously — no crash, no None."""
+    """Many threads calling get_server() simultaneously - no crash, no None."""
 
     NUM_THREADS  = 50
     REQUESTS_PER = 200
@@ -90,7 +70,6 @@ class TestConcurrentGetServer(unittest.TestCase):
 
         def rotator():
             while not stop.is_set():
-                # Randomly spike metrics then rotate
                 for s in c.all_servers():
                     s.metrics.cpu_usage = random.uniform(0.0, 1.0)
                     s.update_temperature()
@@ -113,7 +92,7 @@ class TestConcurrentGetServer(unittest.TestCase):
 
 
 class TestRapidMetricFluctuations(unittest.TestCase):
-    """Metrics that spike up and down every cycle — cluster must stay stable."""
+    """Metrics that spike up and down every cycle - cluster must stay stable."""
 
     def test_no_crash_on_metric_chaos(self):
         c = _cluster(n_inner=4)
@@ -125,7 +104,6 @@ class TestRapidMetricFluctuations(unittest.TestCase):
 
         for cycle in range(100):
             for s in servers:
-                # Randomly flip metrics
                 s.metrics.cpu_usage    = random.random()
                 s.metrics.memory_usage = random.random()
                 s.metrics.error_rate   = random.uniform(0, 0.5)
@@ -133,7 +111,6 @@ class TestRapidMetricFluctuations(unittest.TestCase):
                 s.update_temperature()
             c.rotate()
 
-        # Cluster should still have ≥ min_inner_size servers in inner
         self.assertGreaterEqual(len(c.inner_servers()), c.min_inner_size)
 
     def test_inner_never_exceeds_max(self):
@@ -166,7 +143,6 @@ class TestMassRegistrationAndRemoval(unittest.TestCase):
         for s in servers:
             c.add_server(s, force_inner=True)
 
-        # Remove all except the first
         for s in servers[1:]:
             c.remove_server(s.id)
 
@@ -241,7 +217,7 @@ class TestBackgroundDaemon(unittest.TestCase):
         c = _cluster()
         c.add_server(_make_server("ds1"), force_inner=True)
         c.start(rotation_interval_sec=0.1)
-        c.start(rotation_interval_sec=0.1)   # should not raise
+        c.start(rotation_interval_sec=0.1)
         c.stop()
 
 
@@ -310,7 +286,6 @@ class TestChaosMonkey(unittest.TestCase):
         for t in threads:
             t.join(timeout=self.DURATION_SEC + 5)
 
-        # After chaos, cluster should still be in a sane state
         report = c.health_report()
         self.assertIn(report["status"], ("healthy", "degraded"))
         self.assertEqual(
@@ -334,7 +309,6 @@ class TestLongRunFairness(unittest.TestCase):
         phase = [0]
 
         for cycle in range(300):
-            # Alternate: first half hot, second half cool
             for i, s in enumerate(servers):
                 if i < 4:
                     load = 0.9 if (cycle // 50) % 2 == 0 else 0.1
@@ -347,8 +321,6 @@ class TestLongRunFairness(unittest.TestCase):
             c.rotate()
 
         score = c.fairness_score()
-        # After many rotations, fairness should be reasonable
-        # (not perfectly zero because load isn't identical, but < 0.6)
         self.assertLess(score, 0.6,
                         f"Fairness score {score:.3f} too high after long run")
 

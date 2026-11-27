@@ -1,19 +1,3 @@
-"""
-Unit tests for Split-Brain Detection & Auto-Healing in ClusterHA (v4.27.0)
-==========================================================================
-Covers:
-  1. Default initialization and partition state attributes.
-  2. Manual enter_readonly_mode() and exit_readonly_mode().
-  3. Leader stepping down upon loss of quorum in minority partition.
-  4. detect_split_brain() diagnostic payload.
-  5. Auto-heal trigger when legitimate leader heartbeat arrives.
-  6. is_ready() and is_leader() refusal when read-only / split-brain active.
-  7. MasterNode write rejection with 503 during network partition.
-  8. Partial quorum (majority_active) vs full connectivity (healthy).
-  9. Auto-heal disabled configuration flag.
- 10. Backward compatibility with standalone ClusterHA setups.
-"""
-
 import json
 import time
 import unittest
@@ -67,7 +51,6 @@ class TestManualReadonlyAndStepDown(unittest.TestCase):
 
     def test_leader_steps_down_on_readonly(self):
         ha = ClusterHA(node_id="m1", peers=["http://m2:7071"])
-        # Force into leader role
         with ha._lock:
             ha._role = LEADER
         self.assertTrue(ha.is_leader())
@@ -119,7 +102,6 @@ class TestAutoHealingOnHeartbeat(unittest.TestCase):
         self.assertTrue(ha.is_readonly())
         self.assertEqual(ha._heal_count, 0)
 
-        # Receive valid append_entries from leader m2 (term 1)
         resp = ha.handle_append_entries(
             leader_id="m2",
             leader_url="http://m2:7071",
@@ -150,20 +132,17 @@ class TestHeartbeatQuorumEvaluation(unittest.TestCase):
     """Test leader lease quorum calculation."""
 
     def test_majority_active_vs_healthy(self):
-        # 5-node cluster (self + 4 peers)
         peers = [f"http://m{i}:707{i}" for i in range(2, 6)]
         ha = ClusterHA(node_id="m1", peers=peers)
         with ha._lock:
             ha._role = LEADER
 
-        # Simulate round where all 4 peers respond
         with patch.object(ha, "_rpc_post", return_value={"success": True}):
-            # Run one cycle of heartbeat logic manually
             active_in_round = set(peers)
             with ha._lock:
                 ha._active_peers = active_in_round
-                needed = (len(ha._peers) + 1) // 2 + 1  # 3
-                total_reachable = len(active_in_round) + 1  # 5
+                needed = (len(ha._peers) + 1) // 2 + 1
+                total_reachable = len(active_in_round) + 1
                 ha._partition_state = (
                     PARTITION_HEALTHY if len(active_in_round) == len(ha._peers)
                     else PARTITION_MAJORITY_ACTIVE
@@ -171,7 +150,6 @@ class TestHeartbeatQuorumEvaluation(unittest.TestCase):
             self.assertEqual(ha.partition_state(), PARTITION_HEALTHY)
             self.assertTrue(ha.has_quorum())
 
-        # Simulate round where only 2 peers respond (3 total reachable -> majority of 5)
         active_in_round = set(peers[:2])
         with ha._lock:
             ha._active_peers = active_in_round
@@ -183,13 +161,12 @@ class TestHeartbeatQuorumEvaluation(unittest.TestCase):
         self.assertTrue(ha.has_quorum())
 
     def test_quorum_loss_triggers_split_brain_guard(self):
-        peers = ["http://m2:7071", "http://m3:7072"]  # 3-node cluster, needed quorum = 2
+        peers = ["http://m2:7071", "http://m3:7072"]
         ha = ClusterHA(node_id="m1", peers=peers, quorum_timeout_sec=0.1)
         with ha._lock:
             ha._role = LEADER
-            ha._last_quorum_time = time.time() - 0.2  # exceeded timeout
+            ha._last_quorum_time = time.time() - 0.2
 
-        # Force heartbeat check with 0 reachable peers
         active_in_round = set()
         with ha._lock:
             ha._active_peers = active_in_round
@@ -242,13 +219,10 @@ class TestMasterWriteRejectionUnderPartition(unittest.TestCase):
 
         master = MasterNode(port=0, ha=ha)
 
-        # Mock HTTP request handler
         handler = MagicMock()
         handler.path = "/v1/nodes/join"
         handler.wfile = MagicMock()
 
-        # Execute check_leader via handler mock
-        # Test directly via the master's internal helper logic
         self.assertTrue(ha.is_readonly())
         self.assertFalse(ha.is_leader())
 

@@ -1,19 +1,4 @@
-"""
-Auto scaler demo — interactive, node-count-based signal (min_nodes/
-max_nodes — the standalone signal that doesn't need real heat/thermal
-data, unlike the heat-pressure signal which needs a live scheduler
-with real traffic).
-
-Commands (type at the prompt):
-  kill <node_id>     stop heartbeating a node — it goes dead after
-                      heartbeat_timeout_sec (3s here, shortened for demo)
-  revive <node_id>   resume heartbeating a dead node
-  add <node_id>      join a brand new node
-  status              print current alive count + autoscaler status
-  quit
-
-Usage: python run_autoscaler_demo.py
-"""
+"""Auto scaler demo - interactive, node-count-based signal (min_nodes/"""
 from huddle_cluster_pkg import MasterNode, ClusterAutoScaler
 import threading
 import time
@@ -21,9 +6,9 @@ import time
 autoscaler = ClusterAutoScaler(
     min_nodes=3,
     max_nodes=5,
-    scale_up_cooldown_sec=5.0,     # shortened for demo (default 120s)
-    scale_down_cooldown_sec=5.0,   # shortened for demo (default 300s)
-    check_interval_sec=2.0,        # shortened for demo (default 30s)
+    scale_up_cooldown_sec=5.0,
+    scale_down_cooldown_sec=5.0,
+    check_interval_sec=2.0,
     on_scale_up=lambda delta: print(f"\n[EVENT] SCALE UP recommended: +{delta} node(s)\n"),
     on_scale_down=lambda delta: print(f"\n[EVENT] SCALE DOWN recommended: -{delta} node(s)\n"),
 )

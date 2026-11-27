@@ -1,8 +1,3 @@
-"""
-Unit tests for Autonomous Thermal Auto-Remediation and Self-Healing Engine.
-v4.22.0
-"""
-
 import unittest
 import time
 from huddle_cluster import EvictionReason, HuddleCluster, Server, ServerMetrics
@@ -52,19 +47,16 @@ class TestAutoRemediation(unittest.TestCase):
         cluster.add_server(s1, force_inner=True)
         cluster.add_server(s2, force_inner=True)
 
-        # Eviction 1
         s1.temperature = 0.9
         s1.last_rotated = time.monotonic() - 10.0
         cluster.rotate()
         self.assertEqual(len(self.remediation_calls), 0)
 
-        # Force move s1 back and evict again (Eviction 2)
         cluster._move_to_inner(s1)
         s1.last_rotated = time.monotonic() - 10.0
         s1.temperature = 0.9
         cluster.rotate()
 
-        # Check remediation was triggered
         self.assertEqual(len(self.remediation_calls), 1)
         self.assertEqual(self.remediation_calls[0][0], "s1")
 
@@ -95,12 +87,10 @@ class TestAutoRemediation(unittest.TestCase):
         cluster.add_server(s1, force_inner=True)
         cluster.add_server(s2, force_inner=True)
 
-        # Trip circuit breaker on s1
         s1.metrics.error_rate = 0.8
 
         cluster.rotate()
 
-        # Remediation should be dispatched
         self.assertEqual(len(self.remediation_calls), 1)
         self.assertEqual(self.remediation_calls[0][0], "s1")
         self.assertEqual(self.remediation_calls[0][1]["reason"], "circuit_breaker_open")
@@ -125,27 +115,21 @@ class TestAutoRemediation(unittest.TestCase):
         cluster.add_server(s1, force_inner=True)
         cluster.add_server(s2, force_inner=True)
 
-        # Move s1 to outer and trigger manual remediation
         cluster._move_to_outer(s1, reason=EvictionReason.HEALTH_FAIL)
         cluster.trigger_manual_remediation("s1", reason="admin_investigation")
 
-        # Confirm s1 is quarantined
         status = cluster.remediation_status()
         self.assertIn("s1", status["quarantined_servers"])
 
-        # Cool down s1
         s1.temperature = 0.05
         s1.last_rotated = time.monotonic() - 10.0
 
-        # Rotate should NOT promote s1 because it is quarantined
         cluster.rotate()
         self.assertIn(s1, cluster.outer_servers())
 
-        # Clear quarantine
         cluster.clear_remediation_quarantine("s1")
         self.assertNotIn("s1", cluster.remediation_status()["quarantined_servers"])
 
-        # Now rotate should promote s1
         cluster.rotate()
         self.assertIn(s1, cluster.inner_servers())
 
@@ -164,13 +148,11 @@ class TestAutoRemediation(unittest.TestCase):
             remediation_max_retries_per_hour=2,
         )
 
-        # First 2 triggers should succeed
         res1 = cluster.trigger_manual_remediation("s1", reason="test1")
         res2 = cluster.trigger_manual_remediation("s1", reason="test2")
         self.assertTrue(res1)
         self.assertTrue(res2)
 
-        # 3rd trigger should be throttled and moved to dead letter
         res3 = cluster.trigger_manual_remediation("s1", reason="test3")
         self.assertFalse(res3)
 

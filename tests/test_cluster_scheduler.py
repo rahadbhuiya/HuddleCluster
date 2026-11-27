@@ -13,10 +13,6 @@ from huddle_cluster_pkg.cluster_master    import MasterNode
 from huddle_cluster_pkg.cluster_scheduler import ClusterScheduler, _node_fitness
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket()
@@ -79,10 +75,6 @@ def _alive_node(node_id="n1", hb=5, deaths=0, last_seen=0.0):
     }
 
 
-
-# Unit tests: fitness scoring
-
-
 class TestFitnessScoring:
     def test_alive_node_has_positive_score(self):
         assert _node_fitness(_alive_node(), time.time()) > 0
@@ -122,10 +114,6 @@ class TestFitnessScoring:
         assert new_node > veteran
 
 
-
-# Unit tests: ClusterScheduler.pick()
-
-
 class TestSchedulerPick:
     def test_returns_none_when_no_nodes(self):
         s = ClusterScheduler()
@@ -162,15 +150,13 @@ class TestSchedulerPick:
         n1 = _alive_node("n1")
         n2 = _alive_node("n2")
         picks = [s.pick([n1, n2])["node_id"] for _ in range(10)]
-        # After first pick of n1 it should not keep winning every time
         assert "n1" in picks and "n2" in picks
 
     def test_heat_decays_over_time(self):
         s = ClusterScheduler(cooldown_sec=0.1)
         n = _alive_node("n1")
         s.pick([n])
-        time.sleep(0.5)     # >> one cooldown cycle
-        # Heat should have decayed; pick should succeed again
+        time.sleep(0.5)
         result = s.pick([n])
         assert result["node_id"] == "n1"
 
@@ -186,15 +172,13 @@ class TestSchedulerPick:
         nodes = [_alive_node("a"), _alive_node("b")]
         picks = {s.pick(nodes, affinity_key=f"user-{i}")["node_id"]
                  for i in range(20)}
-        # With 20 users and 2 nodes, both should be bound
         assert len(picks) >= 2
 
     def test_affinity_falls_back_when_bound_node_dies(self):
         s = ClusterScheduler()
         n1 = _alive_node("n1")
         n2 = _alive_node("n2")
-        s.pick([n1, n2], affinity_key="sess")   # bind to one node
-        # Mark whichever got bound as dead
+        s.pick([n1, n2], affinity_key="sess")
         bound_id = s._affinity_map.get("sess")
         n_dead = _alive_node(bound_id); n_dead["status"] = "dead"
         n_alive = _alive_node("n2" if bound_id == "n1" else "n1")
@@ -212,10 +196,6 @@ class TestSchedulerPick:
         assert total == 5
 
 
-
-# Unit tests: ClusterScheduler.record_report()
-
-
 class TestSchedulerReport:
     def test_report_increments_count(self):
         s = ClusterScheduler()
@@ -229,10 +209,6 @@ class TestSchedulerReport:
         for i in range(1100):
             s.record_report("n1")
         assert s.scheduler_stats()["report_count"] == 1000
-
-
-
-# Integration tests: HTTP endpoints via MasterNode
 
 
 class TestSchedulerHttp:
@@ -339,8 +315,8 @@ class TestSchedulerHttp:
         try:
             _join(m.port, "dead1")
             _join(m.port, "alive1")
-            time.sleep(0.5)   # dead1 times out (no heartbeats)
-            _post(m.port, "/nodes/alive1/heartbeat", {})  # keep alive1 alive
+            time.sleep(0.5)
+            _post(m.port, "/nodes/alive1/heartbeat", {})
             result = _get(m.port, "/scheduler/next")
             assert result["node"]["node_id"] == "alive1"
         finally:

@@ -1,22 +1,3 @@
-"""
-Unit tests for EBPFDataPlane ring buffer stats and XDP counters (v4.24.0)
-=========================================================================
-Covers:
-  1. RingStats dataclass — inner and outer ring packet/byte/temperature summary.
-  2. XDPCounters dataclass — drop rate calculation.
-  3. get_ring_stats()       — inner / outer split stats.
-  4. get_xdp_counters()     — pass / tx / drop / redirect counters.
-  5. record_bytes()         — per-server byte accumulation by server ID.
-  6. record_xdp_action()    — bulk XDP counter update.
-  7. record_latency_us()    — latency histogram bucketing.
-  8. get_latency_histogram()— bucket labels and counts.
-  9. get_server_bytes()     — per-server cumulative bytes.
- 10. reset_counters()       — full telemetry reset without losing ring state.
- 11. sync_outer_ring()      — outer ring mirroring.
- 12. Backward compat        — telemetry_status() still works after v4.24.0 changes.
-"""
-
-
 import unittest
 
 from huddle_cluster import Server
@@ -101,7 +82,6 @@ class TestGetRingStats(unittest.TestCase):
     def test_inner_avg_temperature(self):
         self.dp.sync_inner_ring([self.s1, self.s2])
         stats = self.dp.get_ring_stats()
-        # s1.temp=0.2, s2.temp=0.4 → avg=0.3
         self.assertAlmostEqual(stats["inner"].avg_temperature, 0.3, places=3)
 
     def test_inner_packets_after_record(self):
@@ -139,7 +119,6 @@ class TestGetXDPCounters(unittest.TestCase):
         self.assertEqual(xc.xdp_drop, 5)
 
     def test_drop_rate_calculation(self):
-        # 10 drop out of 100 total → 10%
         self.dp.record_xdp_action(xdp_pass=80, xdp_tx=10, xdp_drop=10)
         xc = self.dp.get_xdp_counters()
         self.assertAlmostEqual(xc.drop_rate_pct, 10.0, places=2)
@@ -187,7 +166,6 @@ class TestRecordBytes(unittest.TestCase):
         self.assertEqual(status["total_bytes_forwarded"], 2000)
 
 
-
 class TestLatencyHistogram(unittest.TestCase):
     """record_latency_us() and get_latency_histogram() correctness."""
 
@@ -201,25 +179,24 @@ class TestLatencyHistogram(unittest.TestCase):
         self.assertIn("le_inf", hist)
 
     def test_sample_falls_in_correct_bucket(self):
-        self.dp.record_latency_us(40.0)   # → le_50us
-        self.dp.record_latency_us(80.0)   # → le_100us
-        self.dp.record_latency_us(99999)  # → le_inf
+        self.dp.record_latency_us(40.0)
+        self.dp.record_latency_us(80.0)
+        self.dp.record_latency_us(99999)
         hist = self.dp.get_latency_histogram()
         self.assertEqual(hist["le_50us"], 1)
         self.assertEqual(hist["le_100us"], 1)
         self.assertEqual(hist["le_inf"], 1)
 
     def test_boundary_value_goes_into_bucket(self):
-        self.dp.record_latency_us(50.0)  # exactly on boundary → le_50us
+        self.dp.record_latency_us(50.0)
         hist = self.dp.get_latency_histogram()
         self.assertEqual(hist["le_50us"], 1)
 
     def test_multiple_samples_accumulate(self):
         for _ in range(5):
-            self.dp.record_latency_us(30.0)  # all → le_50us
+            self.dp.record_latency_us(30.0)
         hist = self.dp.get_latency_histogram()
         self.assertEqual(hist["le_50us"], 5)
-
 
 
 class TestResetCounters(unittest.TestCase):
@@ -255,7 +232,6 @@ class TestResetCounters(unittest.TestCase):
     def test_reset_preserves_ring_membership(self):
         self.dp.reset_counters()
         stats = self.dp.get_ring_stats()
-        # Inner ring still has 2 servers after reset
         self.assertEqual(stats["inner"].server_count, 2)
 
     def test_reset_clears_server_bytes(self):
@@ -263,7 +239,6 @@ class TestResetCounters(unittest.TestCase):
         self.dp.reset_counters()
         srv_bytes = self.dp.get_server_bytes()
         self.assertEqual(srv_bytes.get("s1", 0), 0)
-
 
 
 class TestBackwardCompatibility(unittest.TestCase):

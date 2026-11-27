@@ -1,8 +1,3 @@
-"""
-Tests for HuddleCluster Real-Time Cluster Topology Graph & Visualizer (v4.31.0)
-================================================================================
-"""
-
 import json
 import pytest
 from huddle_cluster_pkg.cluster_topology import (
@@ -15,7 +10,6 @@ from huddle_cluster_pkg.cluster_topology import (
 def test_topology_graph_node_and_link_management():
     graph = ClusterTopologyGraph("test-cluster")
 
-    # Add nodes
     n1 = graph.add_node("node-1", region="us-east-1", role="leader", temperature_c=38.5)
     n2 = graph.add_node("node-2", region="us-east-1", role="worker", temperature_c=42.0)
     n3 = graph.add_node("node-3", region="eu-central-1", role="worker", temperature_c=45.0)
@@ -23,14 +17,12 @@ def test_topology_graph_node_and_link_management():
     assert len(graph.list_nodes()) == 3
     assert graph.get_node("node-1").role == "leader"
 
-    # Add links
     l1 = graph.add_link("node-1", "node-2", latency_ms=1.2)
     l2 = graph.add_link("node-1", "node-3", latency_ms=85.0)
 
     assert len(graph.list_links()) == 2
     assert l1.latency_ms == 1.2
 
-    # Remove node removes its links
     graph.remove_node("node-3")
     assert len(graph.list_nodes()) == 2
     assert len(graph.list_links()) == 1

@@ -1,12 +1,4 @@
-"""
-Canary deployment demo — one master, a scheduler wired for canary
-routing, and a few announced "stable" vs "canary" nodes (fake, just
-node records — no real backend servers needed to see the routing
-percentages work).
-
-Usage: python run_canary_demo.py
-Then in another terminal, drive it with curl (see printed commands).
-"""
+"""Canary deployment demo - one master, a scheduler wired for canary"""
 from huddle_cluster_pkg import MasterNode, ClusterScheduler, ClusterCanaryDeployment
 import threading
 import time
@@ -21,8 +13,6 @@ scheduler = ClusterScheduler(canary=canary)
 master = MasterNode(port=7070, scheduler=scheduler, canary=canary)
 master.start()
 
-# Register some fake nodes directly (skips needing real agent processes)
-# — half tagged canary=true, half stable.
 FAKE_NODES = (
     [(f"web-v1-{i}", {}) for i in range(1, 5)]
     + [(f"web-v2-{i}", {"canary": "true"}) for i in range(1, 3)]

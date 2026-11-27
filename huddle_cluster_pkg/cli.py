@@ -1,32 +1,5 @@
 """
-HuddleCluster — CLI
-====================
-Entry point: ``huddle-cluster`` (registered in pyproject.toml).
-
-Commands
---------
-
-    huddle-cluster master start  [--host HOST] [--port PORT] [--timeout SEC]
-                                 [--flap-window SEC] [--flap-threshold N]
-                                 [--quarantine-recovery N] [--purge-after SEC]
-                                 [--api-key KEY=ROLE ...]
-
-    huddle-cluster agent  start  --id ID --master URL --port PORT
-                                 [--address IP] [--interval SEC]
-                                 [--retry N] [--meta key=val ...] [--api-key KEY]
-
-    huddle-cluster nodes  list   [--master URL] [--api-key KEY]
-                                 [--status alive,quarantined] [--limit N] [--offset N]
-    huddle-cluster nodes  status NODE_ID [--master URL] [--api-key KEY]
-
-    huddle-cluster cluster status [--master URL] [--api-key KEY]
-    huddle-cluster cluster health [--master URL]
-    huddle-cluster cluster metrics [--master URL] [--api-key KEY]
-    huddle-cluster cluster openapi [--master URL]
-
-Author : Rahad Bhuiya
-Version: 2.6.0
-License: MIT
+Command-line interface (`huddle-cluster`) for master, agent, and node management.
 """
 
 from __future__ import annotations
@@ -43,10 +16,6 @@ from typing import Any, Dict
 
 _API_V1 = "/v1"
 _DEFAULT_MASTER = "http://localhost:7070"
-
-
-
-# HTTP helpers
 
 
 def _build_get_request(master_url: str, path: str, api_key: Optional[str]) -> urllib.request.Request:
@@ -102,35 +71,16 @@ def _print_json(data: Dict) -> None:
     print(json.dumps(data, indent=2))
 
 
-
-# Command handlers
-
-
 def _handle_termination_signals() -> None:
-    """
-    Docker (`docker stop`) and Kubernetes send SIGTERM on shutdown, not
-    SIGINT — only Ctrl-C sends SIGINT. Without this, a containerized
-    master/agent would be killed without ever running its graceful
-    stop() (which flushes state_file snapshots and, for a master with
-    HA, isn't relevant but for the registry-persistence case above it
-    matters). Translate SIGTERM into the same KeyboardInterrupt path
-    Ctrl-C already uses.
-    """
+    """Docker (`docker stop`) and Kubernetes send SIGTERM on shutdown, not SIGINT - only Ctrl-C sends SIGINT. Without this, a containerized master/agent would be killed without ever running its graceful"""
     def _on_sigterm(signum, frame):
         raise KeyboardInterrupt()
     try:
         signal.signal(signal.SIGTERM, _on_sigterm)
     except (ValueError, OSError):
-        pass   # not in the main thread, or platform doesn't support it
+        pass
 
 
-
-# Advanced-feature loading (--features)
-
-
-# Maps a --features JSON top-level key to (import path, class name).
-# Kept as a lazy lookup table (rather than importing everything up
-# front) so `huddle-cluster nodes list` etc. stay fast to start.
 _FEATURE_CLASSES = {
     "circuit_breaker":    ("huddle_cluster_pkg.cluster_circuit_breaker",  "ClusterCircuitBreaker"),
     "rate_limiter":       ("huddle_cluster_pkg.cluster_rate_limiter",     "ClusterRateLimiter"),
@@ -142,11 +92,6 @@ _FEATURE_CLASSES = {
     "webhooks":           ("huddle_cluster_pkg.cluster_webhooks",         "ClusterWebhooks"),
 }
 
-# Features whose presence should auto-wire a ClusterScheduler, since
-# without one, /v1/scheduler/next won't apply their exclusion logic
-# (breakers/rate-limits/canary weighting all act through the
-# scheduler's pick() — attaching them to the master alone only gets
-# you their REST status endpoints and events, not routing).
 _SCHEDULER_FEATURES = ("circuit_breaker", "rate_limiter", "canary")
 
 
@@ -183,13 +128,7 @@ def _load_features_config(raw: str) -> Dict[str, Any]:
 
 
 def _build_features(config: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Instantiate each configured feature class with its JSON block as
-    kwargs. Returns a dict of {feature_name: instance} for the ones
-    present in config. Raises SystemExit with a clear message on bad
-    kwargs, rather than a raw traceback, since this runs at CLI
-    startup where a stack trace is unhelpful noise for a config typo.
-    """
+    """Instantiate each configured feature class with its JSON block as kwargs. Returns a dict of {feature_name: instance} for the ones present in config. Raises SystemExit with a clear message on bad"""
     import importlib
 
     built: Dict[str, Any] = {}
@@ -230,21 +169,8 @@ def cmd_master_start(args: argparse.Namespace) -> None:
                 continue
             k, value = item.split("=", 1)
             k = k.strip()
-            # A single legacy role name ("admin"/"viewer") stays a
-            # string, exactly as before v4.15.0. Anything else — a
-            # single specific scope, or a comma-separated list of
-            # scopes — becomes a fine-grained permission list.
-            # MasterNode validates the actual scope names at
-            # construction time and fails fast with a clear message
-            # on a typo.
             parts = [p.strip() for p in value.split(",") if p.strip()]
             if len(parts) == 1 and ":" not in parts[0]:
-                # No colon -> shaped like an attempted role name, not a
-                # scope (every real scope is "resource:action"). Pass
-                # through as a string so an unrecognized value here
-                # reports as "unknown role" rather than "unknown scope"
-                # — the more useful message for what's likely a typo'd
-                # role, e.g. --api-key key=superadmin.
                 api_keys[k] = parts[0]
             else:
                 api_keys[k] = parts
@@ -297,8 +223,6 @@ def cmd_master_start(args: argparse.Namespace) -> None:
             webhooks=webhooks_inst,
         )
     except ValueError as e:
-        # e.g. a bad --api-key scope/role, or invalid TLS combination —
-        # a clean one-line message and exit(1), not a raw traceback.
         raise SystemExit(f"error: {e}")
 
     def on_join(node):
@@ -480,12 +404,8 @@ def cmd_cluster_metrics(args: argparse.Namespace) -> None:
 
 
 def cmd_cluster_openapi(args: argparse.Namespace) -> None:
-    data = _get(args.master, f"{_API_V1}/openapi.json")   # never needs auth
+    data = _get(args.master, f"{_API_V1}/openapi.json")
     _print_json(data)
-
-
-
-# Argument parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -496,7 +416,6 @@ def build_parser() -> argparse.ArgumentParser:
     groups = parser.add_subparsers(dest="group", metavar="COMMAND")
     groups.required = True
 
-    # master
     master_p = groups.add_parser("master", help="Master node commands")
     master_s = master_p.add_subparsers(dest="action", metavar="ACTION")
     master_s.required = True
@@ -561,7 +480,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "Example: --webhook https://hooks.slack.com/services/...")
     ms.set_defaults(func=cmd_master_start)
 
-    # agent
     agent_p = groups.add_parser("agent", help="Agent node commands")
     agent_s = agent_p.add_subparsers(dest="action", metavar="ACTION")
     agent_s.required = True
@@ -598,7 +516,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Client private key for mTLS (paired with --tls-client-cert).")
     ag.set_defaults(func=cmd_agent_start)
 
-    # nodes
     nodes_p = groups.add_parser("nodes", help="Node management commands")
     nodes_s = nodes_p.add_subparsers(dest="action", metavar="ACTION")
     nodes_s.required = True
@@ -625,7 +542,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="API key, if the master requires auth")
     ns.set_defaults(func=cmd_nodes_status)
 
-    # cluster
     cluster_p = groups.add_parser("cluster", help="Cluster-level commands")
     cluster_s = cluster_p.add_subparsers(dest="action", metavar="ACTION")
     cluster_s.required = True

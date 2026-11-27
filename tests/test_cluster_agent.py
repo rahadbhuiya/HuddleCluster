@@ -13,10 +13,6 @@ from huddle_cluster_pkg.cluster_master import MasterNode
 from huddle_cluster_pkg.cluster_agent  import AgentNode
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket()
@@ -35,10 +31,6 @@ def _get(port, path, api_key=None):
         return json.loads(r.read())
 
 
-
-# Fixtures
-
-
 @pytest.fixture
 def master():
     port = _free_port()
@@ -47,10 +39,6 @@ def master():
     time.sleep(0.1)
     yield m
     m.stop()
-
-
-
-# Tests — init validation
 
 
 class TestAgentInit:
@@ -81,10 +69,6 @@ class TestAgentInit:
     def test_missing_master_url_raises(self):
         with pytest.raises(ValueError):
             AgentNode(node_id="n1", master_url="", port=8080)
-
-
-
-# Tests — join
 
 
 class TestAgentJoin:
@@ -154,10 +138,10 @@ class TestAgentJoin:
             agent.stop()
 
     def test_agent_fails_gracefully_when_master_down(self):
-        """No exception raised — agent starts in degraded mode."""
+        """No exception raised - agent starts in degraded mode."""
         agent = AgentNode(
             node_id="a-offline",
-            master_url="http://127.0.0.1:1",   # nothing listening
+            master_url="http://127.0.0.1:1",
             port=8090,
             address="127.0.0.1",
         )
@@ -185,15 +169,15 @@ class TestAgentJoin:
     def test_start_returns_quickly_even_when_master_dead(self):
         """
         Regression test: start() must return almost immediately regardless
-        of how long the underlying socket takes to detect "unreachable" —
+        of how long the underlying socket takes to detect "unreachable" -
         even with a long request_timeout_sec, start() itself must not block.
         """
         agent = AgentNode(
             node_id="a-slow-fail",
-            master_url="http://127.0.0.1:1",   # nothing listening
+            master_url="http://127.0.0.1:1",
             port=8091,
             address="127.0.0.1",
-            request_timeout_sec=5.0,           # deliberately long
+            request_timeout_sec=5.0,
         )
         t0 = time.time()
         agent.start(retry=1)
@@ -226,10 +210,6 @@ class TestAgentJoin:
             assert agent.joined is True
         finally:
             agent.stop()
-
-
-
-# Tests — heartbeat
 
 
 class TestAgentHeartbeat:
@@ -278,13 +258,9 @@ class TestAgentHeartbeat:
         time.sleep(0.8)
         try:
             node = _get(master.port, "/nodes/hb-a3")
-            assert "metrics" in node   # dict is present (may be empty without cluster)
+            assert "metrics" in node
         finally:
             agent.stop()
-
-
-
-# Tests — leave
 
 
 class TestAgentLeave:
@@ -311,7 +287,7 @@ class TestAgentLeave:
             port=8111,
             address="127.0.0.1",
         )
-        agent.stop()   # should be a no-op
+        agent.stop()
 
     def test_running_false_after_stop(self, master):
         agent = AgentNode(
@@ -324,10 +300,6 @@ class TestAgentLeave:
         time.sleep(0.1)
         agent.stop()
         assert agent._running is False
-
-
-
-# Tests — status dict
 
 
 class TestAgentStatus:
@@ -369,10 +341,6 @@ class TestAgentStatus:
             agent.stop()
 
 
-
-# Tests — callbacks
-
-
 class TestAgentCallbacks:
     def test_unreachable_callback_fires(self):
         """
@@ -382,7 +350,6 @@ class TestAgentCallbacks:
         """
         event = threading.Event()
 
-        # No master running on this port.
         dead_port = _free_port()
 
         agent = AgentNode(
@@ -422,7 +389,7 @@ class TestAgentCallbacks:
             on_master_unreachable=cb,
         )
         agent.start(retry=1)
-        time.sleep(1.2)    # enough for ~6 heartbeat attempts
+        time.sleep(1.2)
         try:
             with lock:
                 assert counter["n"] == 1, (
@@ -438,10 +405,8 @@ class TestAgentCallbacks:
         """
         recovered_event = threading.Event()
 
-        # Start master on a known port
         port = _free_port()
 
-        # Agent starts BEFORE master — first heartbeats will fail
         agent = AgentNode(
             node_id="cb-a3",
             master_url=f"http://127.0.0.1:{port}",
@@ -453,10 +418,8 @@ class TestAgentCallbacks:
         )
         agent.start(retry=1)
 
-        # Let one heartbeat fail
         time.sleep(0.5)
 
-        # Now bring up the master
         m = MasterNode(host="127.0.0.1", port=port, heartbeat_timeout_sec=60)
         m.start()
         time.sleep(0.1)
@@ -467,10 +430,6 @@ class TestAgentCallbacks:
         finally:
             agent.stop()
             m.stop()
-
-
-
-# Tests — multiple agents
 
 
 class TestMultipleAgents:
@@ -509,7 +468,6 @@ class TestMultipleAgents:
             a.start()
         time.sleep(0.2)
 
-        # Stop middle agent
         agents[1].stop()
         time.sleep(0.1)
 
@@ -565,7 +523,6 @@ class TestAgentApiKey:
                 master_url=f"http://127.0.0.1:{port}",
                 port=8301,
                 address="127.0.0.1",
-                # no api_key set
             )
             agent.start(retry=1)
             time.sleep(0.2)

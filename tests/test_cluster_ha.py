@@ -14,10 +14,6 @@ from huddle_cluster_pkg.cluster_master import MasterNode
 from huddle_cluster_pkg.cluster_ha     import ClusterHA, LEADER, FOLLOWER, CANDIDATE
 
 
-
-# Helpers
-
-
 def _free_port():
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
@@ -76,10 +72,6 @@ def _wait_follower(ha, timeout=8.0):
     return False
 
 
-
-# Unit tests: ClusterHA without master
-
-
 class TestClusterHAInit:
     def test_default_role_is_follower(self):
         ha = ClusterHA(node_id="n1")
@@ -100,9 +92,6 @@ class TestClusterHAInit:
         assert s["role"] == FOLLOWER
         assert s["term"] == 0
         assert s["peer_count"] == 1
-
-
-# Unit tests: Raft RPC methods
 
 
 class TestRaftRPCs:
@@ -155,7 +144,6 @@ class TestRaftRPCs:
 
     def test_higher_term_in_vote_response_causes_step_down(self):
         ha = ClusterHA(node_id="n1")
-        # Simulate receiving higher term from append_entries
         ha.handle_append_entries(
             leader_id="n2", leader_url="http://n2:7071", term=10
         )
@@ -170,10 +158,6 @@ class TestRaftRPCs:
             ha._step_down(5)
         with ha._lock:
             assert ha._voted_for is None
-
-
-
-# Integration tests: solo master (no peers → always leader)
 
 
 class TestSoloMaster:
@@ -242,10 +226,6 @@ class TestSoloMaster:
             m.stop()
 
 
-
-# Integration tests: multi-master election
-
-
 class TestMultiMasterElection:
     def _make_pair(self, timeout=2.0):
         """Two masters that know about each other."""
@@ -280,7 +260,6 @@ class TestMultiMasterElection:
     def test_exactly_one_leader_elected(self):
         (m1, ha1), (m2, ha2) = self._make_pair()
         try:
-            # Wait for election to complete
             assert _wait_leader(ha1, timeout=8) or _wait_leader(ha2, timeout=8), \
                 "No leader elected within timeout"
             time.sleep(0.3)
@@ -306,7 +285,6 @@ class TestMultiMasterElection:
     def test_state_replicated_to_follower(self):
         (m1, ha1), (m2, ha2) = self._make_pair()
         try:
-            # Wait for stable election
             deadline = time.time() + 8
             while time.time() < deadline:
                 if ha1.is_leader() != ha2.is_leader():
@@ -316,17 +294,14 @@ class TestMultiMasterElection:
             leader_m   = m1 if ha1.is_leader() else m2
             follower_m = m2 if ha1.is_leader() else m1
 
-            # Join a node on the leader
             r = _post(leader_m.port, "/nodes/join", {
                 "node_id": "replicated-node",
                 "address": "10.0.0.1", "port": 8080,
             })
             assert r["ok"] is True
 
-            # Wait for sync interval to push to follower
             time.sleep(1.5)
 
-            # Follower's local node list should now have the node
             follower_nodes = [
                 n for n in follower_m.nodes()
                 if n["node_id"] == "replicated-node"
@@ -346,12 +321,10 @@ class TestMultiMasterElection:
 
             follower_m = m2 if ha1.is_leader() else m1
 
-            # Write to follower — should get 307 + leader_url
             result = _post(follower_m.port, "/nodes/join", {
                 "node_id": "write-to-follower",
                 "address": "10.0.0.1", "port": 8080,
             })
-            # Response should contain leader info
             assert result.get("leader_url") is not None or \
                    result.get("ok") is False or \
                    "leader" in str(result).lower()
@@ -360,9 +333,9 @@ class TestMultiMasterElection:
 
     def test_new_leader_after_old_stops(self):
         """
-        3-node cluster: stop the leader — one of the two remaining nodes
+        3-node cluster: stop the leader - one of the two remaining nodes
         should elect itself.  A 2-node cluster cannot do this (1 vote is
-        never a majority of 2) — that is correct Raft behaviour, not a bug.
+        never a majority of 2) - that is correct Raft behaviour, not a bug.
         """
         p1, p2, p3 = _free_port(), _free_port(), _free_port()
         kw = dict(election_timeout_sec=1.5, heartbeat_interval_sec=0.2,

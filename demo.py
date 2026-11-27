@@ -1,31 +1,10 @@
-"""
-HuddleCluster — Full System Demo
-==================================
-Starts a complete cluster with every Level 2, 3, and 4 feature enabled.
-Run with:
-
-    python demo.py
-
-Then open these URLs in your browser:
-    http://localhost:7070/dashboard      — real-time topology dashboard
-    http://localhost:7070/v1/docs        — interactive Swagger UI
-    http://localhost:7070/v1/status      — cluster JSON status
-    http://localhost:7070/v1/metrics     — Prometheus metrics
-    http://localhost:7070/v1/scheduler/stats
-    http://localhost:7070/v1/autoscaler/status
-    http://localhost:7070/v1/discovery/services
-    http://localhost:7070/v1/regions
-    http://localhost:7070/v1/breakers
-
-Press Ctrl-C to stop everything.
-"""
+"""HuddleCluster - Full System Demo"""
 
 import signal
 import sys
 import time
 import threading
 
-#  Cluster imports 
 from huddle_cluster_pkg import (
     MasterNode,
     AgentNode,
@@ -38,8 +17,6 @@ from huddle_cluster_pkg import (
     ClusterCircuitBreaker,
 )
 
-
-# Colour helpers (work on Windows with ANSI support)
 
 RESET  = "\033[0m"
 BOLD   = "\033[1m"
@@ -65,9 +42,6 @@ def info(label, value):
 def event(msg):
     ts = time.strftime("%H:%M:%S")
     print(f"  {_c(YELLOW, ts)}  {msg}")
-
-
-# Callbacks (all optional — just for demo output)
 
 
 def on_node_join(node):
@@ -108,9 +82,6 @@ def on_breaker_trip(node_id, error_rate):
 
 def on_breaker_reset(node_id):
     event(f"{_c(GREEN, 'BREAKER RESET')} {node_id}")
-
-
-# Build all feature components
 
 
 circuit_breaker = ClusterCircuitBreaker(
@@ -155,13 +126,12 @@ multi_region = MultiRegionManager(
 
 ha = ClusterHA(
     node_id="master-primary",
-    peers=[],                    # solo mode — instant leader, no peers needed
+    peers=[],
     election_timeout_sec=2.0,
 )
 
-# Rolling updater — just simulates; update_fn is a no-op for the demo
 def demo_update_fn(node):
-    time.sleep(0.5)   # simulate doing work
+    time.sleep(0.5)
 
 rolling_updater = ClusterRollingUpdater(
     update_fn=demo_update_fn,
@@ -171,9 +141,6 @@ rolling_updater = ClusterRollingUpdater(
     on_node_updated=lambda nid: event(f"{_c(GREEN,'ROLLOUT')} {nid} updated"),
     on_rollout_complete=lambda: event(f"{_c(GREEN,'ROLLOUT')} all nodes updated"),
 )
-
-
-# Start master
 
 
 master = MasterNode(
@@ -198,9 +165,6 @@ master = MasterNode(
     on_cluster_unhealthy=on_cluster_unhealthy,
     on_cluster_recovered=on_cluster_recovered,
 )
-
-
-# Agent definitions — simulate a real multi-region, multi-service cluster
 
 
 AGENT_CONFIGS = [
@@ -238,9 +202,6 @@ agents = [
 ]
 
 
-# Background thread: show scheduler picks every 5 s
-
-
 _stop_event = threading.Event()
 
 def scheduler_demo_loop():
@@ -264,9 +225,6 @@ def scheduler_demo_loop():
             )
 
 
-# Startup
-
-
 def main():
     banner("HuddleCluster — Full System Demo")
 
@@ -279,9 +237,8 @@ def main():
         agent.start()
         time.sleep(0.2)
 
-    time.sleep(1.0)   # let everything settle
+    time.sleep(1.0)
 
-    # Print status
     banner("System Ready")
 
     status = master.status()
@@ -316,11 +273,9 @@ def main():
 
     banner("Live Events  (Ctrl-C to stop)")
 
-    # Start scheduler demo loop
     t = threading.Thread(target=scheduler_demo_loop, daemon=True)
     t.start()
 
-    # Wait for Ctrl-C
     def _shutdown(sig, frame):
         print(f"\n{_c(YELLOW, 'Shutting down...')}")
         _stop_event.set()
@@ -336,7 +291,6 @@ def main():
     signal.signal(signal.SIGINT,  _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
 
-    # Keep main thread alive
     while True:
         time.sleep(1)
 
