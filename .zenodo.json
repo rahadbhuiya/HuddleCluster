@@ -1,0 +1,20 @@
+{
+  "title": "HuddleCluster: A Penguin-Inspired Self-Organizing Load Balancer and Distributed Cluster Manager",
+  "upload_type": "software",
+  "license": "agpl-3.0-or-later",
+  "creators": [
+    {
+      "name": "Bhuiya, Rahad"
+    }
+  ],
+  "keywords": [
+    "bio-inspired",
+    "load-balancer",
+    "distributed-systems",
+    "self-organizing",
+    "adaptive",
+    "cluster",
+    "anomaly-detection",
+    "fairness"
+  ]
+}

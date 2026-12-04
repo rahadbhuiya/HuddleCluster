@@ -1,0 +1,36 @@
+{
+  "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
+  "@type": "SoftwareSourceCode",
+  "name": "HuddleCluster",
+  "description": "A penguin-inspired self-organizing server load balancer with adaptive thermal eviction and master/agent distributed cluster management.",
+  "identifier": "https://doi.org/10.5281/zenodo.20348019",
+  "codeRepository": "https://github.com/rahadbhuiya/HuddleCluster",
+  "issueTracker": "https://github.com/rahadbhuiya/HuddleCluster/issues",
+  "license": "https://spdx.org/licenses/AGPL-3.0-or-later",
+  "version": "4.29.0",
+  "datePublished": "2026-11-27",
+  "programmingLanguage": [
+    "Python"
+  ],
+  "runtimePlatform": [
+    "Python 3.10+"
+  ],
+  "keywords": [
+    "bio-inspired",
+    "load-balancer",
+    "distributed-systems",
+    "self-organizing",
+    "adaptive",
+    "cluster",
+    "anomaly-detection",
+    "fairness"
+  ],
+  "author": [
+    {
+      "@type": "Person",
+      "givenName": "Rahad",
+      "familyName": "Bhuiya",
+      "email": "rahadbhuiya2021@gmail.com"
+    }
+  ]
+}

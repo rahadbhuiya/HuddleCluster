@@ -83,6 +83,7 @@ Repository    = "https://github.com/rahadbhuiya/HuddleCluster"
 Documentation = "https://github.com/rahadbhuiya/HuddleCluster/blob/main/USAGE.md"
 "Bug Tracker" = "https://github.com/rahadbhuiya/HuddleCluster/issues"
 Paper         = "https://github.com/rahadbhuiya/HuddleCluster/blob/main/docs/HuddleCluster.pdf"
+DOI           = "https://doi.org/10.5281/zenodo.20348019"
 
 [tool.setuptools]
 py-modules = ["huddle_cluster"]
