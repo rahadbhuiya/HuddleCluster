@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 _API_V1 = "/v1"
 _DEFAULT_MASTER = "http://localhost:7070"

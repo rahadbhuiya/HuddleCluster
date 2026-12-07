@@ -7,12 +7,11 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import math
 import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 
 logger = logging.getLogger("HuddleCluster.WanSimulator")
 

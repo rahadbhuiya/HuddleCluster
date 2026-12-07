@@ -5,7 +5,6 @@ Cluster-level thermal-fitness scheduler for workload placement.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from typing import Any, Dict, List, Optional

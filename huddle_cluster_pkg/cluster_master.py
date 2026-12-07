@@ -5,7 +5,7 @@ Central coordinator (MasterNode) managing node enrollment, heartbeats, RBAC, and
 from __future__ import annotations
 
 import http.server
-import ssl
+import ipaddress
 import json
 import os
 import tempfile
@@ -13,15 +13,30 @@ import logging
 import re
 import threading
 import time
-import urllib.parse
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional
-from huddle_cluster_pkg.auth import JWTManager, JWTAuthError, JWTExpiredError, TokenClaims
-from huddle_cluster_pkg.cluster_plugin import PluginRegistry, HuddlePlugin, WebhookAlertPlugin
+from huddle_cluster_pkg.auth import JWTManager, JWTAuthError, JWTExpiredError, TokenClaims  # noqa: F401  (re-exported)
+from huddle_cluster_pkg.cluster_plugin import PluginRegistry, HuddlePlugin, WebhookAlertPlugin  # noqa: F401  (re-exported)
 
 logger = logging.getLogger(__name__)
 
 _ClusterSchedulerType = None
+
+_NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$"
+)
+_MAX_METADATA_BYTES = 16 * 1024
+
+
+def _valid_address(address: str) -> bool:
+    """True for an IP literal or an RFC-1123 hostname (no spaces, paths, schemes)."""
+    try:
+        ipaddress.ip_address(address)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.match(address))
 
 
 def _get_scheduler_class():
@@ -41,7 +56,7 @@ _API_VERSION = "1.0.0"
 _VALID_NODE_STATUSES = {"alive", "dead", "quarantined", "leaving"}
 
 
-from huddle_cluster_pkg.rbac import (
+from huddle_cluster_pkg.rbac import (  # noqa: F401  (private names re-exported for compatibility)
     _ALL_PERMISSIONS,
     _BUILTIN_ROLES,
     _READ_PERMISSIONS,
@@ -252,6 +267,17 @@ class MasterNode:
             raise RuntimeError("MasterNode is already running")
         self._running = True
         self._started_at = time.time()
+        if (
+            self._api_keys is None
+            and self._jwt_manager is None
+            and self._host not in ("127.0.0.1", "localhost", "::1")
+        ):
+            logger.warning(
+                "MasterNode is listening on %s:%s with NO authentication — anyone "
+                "who can reach this port can enroll nodes and control the cluster. "
+                "Configure api_keys or jwt_secret (and TLS) for production.",
+                self._host, self._port,
+            )
         if self._state_file:
             self._load_registry_snapshot()
         self._start_http()
@@ -540,10 +566,14 @@ class MasterNode:
             "requests_per_sec": ("huddle_node_requests_per_sec",
                                  "Current request rate reported by this node", "gauge"),
         }
-        for field, (metric_name, help_text, mtype) in forwarded.items():
+        for metric_key, (metric_name, help_text, mtype) in forwarded.items():
+            # Only numeric agent-reported values are exported: a string value
+            # would otherwise be able to inject extra lines into the exposition.
             node_values = [
-                (n.node_id, n.metrics[field]) for n in nodes
-                if isinstance(n.metrics, dict) and field in n.metrics
+                (n.node_id, n.metrics[metric_key]) for n in nodes
+                if isinstance(n.metrics, dict)
+                and isinstance(n.metrics.get(metric_key), (int, float))
+                and not isinstance(n.metrics.get(metric_key), bool)
             ]
             if not node_values:
                 continue
@@ -561,13 +591,13 @@ class MasterNode:
         return render_dashboard_html()
 
     def register_plugin(self, plugin: HuddlePlugin) -> None:
-        self._plugins.register(plugin)
+        self._plugin_registry.register(plugin)
 
     def unregister_plugin(self, name: str) -> bool:
-        return self._plugins.unregister(name)
+        return self._plugin_registry.unregister(name)
 
     def list_plugins(self) -> List[str]:
-        return self._plugins.list_plugins()
+        return self._plugin_registry.list_plugins()
 
     def openapi_spec(self) -> Dict[str, Any]:
         return build_openapi_spec(self._host, self._port)
@@ -719,16 +749,32 @@ class MasterNode:
     
 
     def _handle_join(self, data: Dict, tls_client_cn: Optional[str] = None) -> Dict:
-        node_id = (data.get("node_id") or "").strip()
-        address  = (data.get("address")  or "").strip()
+        raw_id   = data.get("node_id")
+        raw_addr = data.get("address")
         port     = data.get("port")
 
-        if not node_id:
+        if not isinstance(raw_id, str) or not raw_id.strip():
             return {"ok": False, "error": "node_id is required"}
-        if not address:
+        if not isinstance(raw_addr, str) or not raw_addr.strip():
             return {"ok": False, "error": "address is required"}
-        if not isinstance(port, int) or port < 1 or port > 65535:
+        node_id = raw_id.strip()
+        address = raw_addr.strip()
+        if not _NODE_ID_RE.match(node_id):
+            return {"ok": False, "error": (
+                "node_id must be 1-128 chars of letters, digits, '.', '_', ':' or '-' "
+                "and start with a letter or digit")}
+        if not _valid_address(address):
+            return {"ok": False, "error": "address must be an IP address or a valid hostname"}
+        if isinstance(port, bool) or not isinstance(port, int) or port < 1 or port > 65535:
             return {"ok": False, "error": "valid integer port (1-65535) is required"}
+        metadata = data.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return {"ok": False, "error": "metadata must be a JSON object"}
+        try:
+            if len(json.dumps(metadata, default=str)) > _MAX_METADATA_BYTES:
+                return {"ok": False, "error": f"metadata exceeds {_MAX_METADATA_BYTES} bytes"}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "metadata is not serialisable"}
 
         fire_quarantined = False
         quarantined_node: Optional[NodeRecord] = None
@@ -737,9 +783,26 @@ class MasterNode:
         with self._lock:
             existing = self._nodes.get(node_id)
             if existing:
+                # A node_id bound to a client certificate cannot be taken over
+                # (address/port hijack) by a different identity.
+                if existing.tls_client_cn and tls_client_cn != existing.tls_client_cn:
+                    logger.warning(
+                        "Rejected re-join of node '%s': client certificate CN mismatch",
+                        node_id,
+                    )
+                    return {
+                        "ok": False,
+                        "code": "identity_mismatch",
+                        "error": "node_id is bound to a different client certificate",
+                    }
+                if existing.status == "alive" and (existing.address, existing.port) != (address, port):
+                    logger.warning(
+                        "Alive node '%s' re-joined with a new endpoint %s:%d (was %s:%d)",
+                        node_id, address, port, existing.address, existing.port,
+                    )
                 existing.address        = address
                 existing.port           = port
-                existing.metadata       = data.get("metadata") or {}
+                existing.metadata       = metadata
                 if tls_client_cn:
                     existing.tls_client_cn = tls_client_cn
                 now = time.time()
@@ -766,7 +829,7 @@ class MasterNode:
                     node_id  = node_id,
                     address  = address,
                     port     = port,
-                    metadata = data.get("metadata") or {},
+                    metadata = metadata,
                     tls_client_cn = tls_client_cn,
                 )
                 self._nodes[node_id] = new_record

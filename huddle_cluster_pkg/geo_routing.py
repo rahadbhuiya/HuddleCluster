@@ -10,7 +10,7 @@ import threading
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("HuddleCluster.GeoRouting")
 

@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 import subprocess
 import threading
 import time
 import urllib.request
 import urllib.error
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
 
@@ -50,10 +51,14 @@ class RemediationPolicy:
     action_callback:                  Optional[Callable[[str, Dict[str, Any]], bool]] = None
     consecutive_evictions_threshold: int                                              = 3
     stale_dwell_seconds:              float                                            = 60.0
-    drain_period_s:                   float                                            = 3.0
+    drain_period_s:                   Optional[float]                                  = None
     verification_period_s:            float                                            = 5.0
     max_retries_per_hour:             int                                              = 3
     enabled:                          bool                                             = True
+    # LOCAL_COMMAND only. False (default): action_target is split with shlex and run
+    # WITHOUT a shell; {server_id} is substituted per-argument (no injection).
+    # True: run through the shell, with {server_id} shell-quoted.
+    use_shell:                        bool                                             = False
 
 
 class ClusterRemediator:
@@ -73,6 +78,7 @@ class ClusterRemediator:
         self.default_drain_period_s: float                          = default_drain_period_s
         self.policies:               List[RemediationPolicy]        = policies or []
         self._lock:                  threading.RLock                = threading.RLock()
+        self._shutdown:              threading.Event                = threading.Event()
 
         self._states:                Dict[str, RemediationState]    = {}
         self._eviction_counts:       Dict[str, int]                 = {}
@@ -196,7 +202,20 @@ class ClusterRemediator:
         details: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
-        Execute an automated self-healing action following the drain -> execute -> verify workflow.
+        Execute an automated self-healing action following the
+        drain -> execute -> verify workflow (synchronous).
+
+        Callers that hold a lock should use begin_remediation() under the lock
+        and execute_remediation() after releasing it.
+        """
+        if not self.begin_remediation(server_id, policy):
+            return False
+        return self.execute_remediation(server_id, policy, details)
+
+    def begin_remediation(self, server_id: str, policy: RemediationPolicy) -> bool:
+        """
+        Fast phase: rate-limit check and quarantine marking. Never blocks on
+        I/O, so it is safe to call while holding other locks.
         """
         if not self.enabled or not policy.enabled:
             return False
@@ -224,11 +243,27 @@ class ClusterRemediator:
             self._states[server_id] = RemediationState.QUARANTINED
             self._attempt_timestamps.setdefault(server_id, []).append(time.time())
             self._total_actions += 1
+        return True
 
+    def execute_remediation(
+        self,
+        server_id: str,
+        policy: RemediationPolicy,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Slow phase: honour the drain period, run the action, record the result."""
+        drain = (
+            policy.drain_period_s
+            if policy.drain_period_s is not None
+            else self.default_drain_period_s
+        )
         log.info(
             f"Autonomous remediation initiated for {server_id} under policy '{policy.name}' "
-            f"({policy.action_type.value}). Draining traffic for {policy.drain_period_s}s..."
+            f"({policy.action_type.value}). Draining traffic for {drain}s..."
         )
+        if drain and drain > 0 and self._shutdown.wait(drain):
+            log.info(f"Remediation for {server_id} cancelled: remediator shut down")
+            return False
 
         success = self._execute_action_payload(policy, server_id, details or {})
 
@@ -252,6 +287,10 @@ class ClusterRemediator:
 
         return success
 
+    def shutdown(self) -> None:
+        """Cancel pending drain waits (called from HuddleCluster.stop())."""
+        self._shutdown.set()
+
     def _execute_action_payload(
         self,
         policy: RemediationPolicy,
@@ -274,15 +313,22 @@ class ClusterRemediator:
             if not policy.action_target:
                 log.error(f"No local command target configured for policy '{policy.name}'")
                 return False
-            cmd = policy.action_target.replace("{server_id}", server_id)
             try:
-                res = subprocess.run(
-                    cmd,
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    timeout=15.0,
-                )
+                if policy.use_shell:
+                    # opt-in only; {server_id} is shlex-quoted
+                    cmd = policy.action_target.replace("{server_id}", shlex.quote(server_id))
+                    res = subprocess.run(
+                        cmd, shell=True, capture_output=True, text=True, timeout=15.0,  # nosec B602
+                    )
+                else:
+                    cmd = [a.replace("{server_id}", server_id)
+                           for a in shlex.split(policy.action_target)]
+                    if not cmd:
+                        log.error(f"Empty local command for policy '{policy.name}'")
+                        return False
+                    res = subprocess.run(
+                        cmd, shell=False, capture_output=True, text=True, timeout=15.0,
+                    )
                 if res.returncode == 0:
                     log.info(f"Local command succeeded for {server_id}: '{cmd}'")
                     return True

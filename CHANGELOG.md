@@ -5,6 +5,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Lock held during slow actions.** `rotate()` / `force_evict()` / `remove_server()` /
+  draining completion now run user callbacks and remediation *after* releasing the
+  cluster lock. Previously a remediation subprocess (15 s) or webhook (10 s) blocked every
+  `get_server()` call. The rotation daemon runs slow remediation on a small worker pool
+  (`rotate(background_actions=True)`); a direct `rotate()` stays synchronous.
+- **Unbounded affinity map.** `_AffinityMap` is an LRU-bounded dict (`affinity_max_size`,
+  default 100 000) with a reverse index, so eviction no longer scans every binding.
+  `remove_server()` now also drops that server's bindings.
+- **Master HTTP hardening.** Request bodies are capped (1 MiB, HTTP 413); a malformed or
+  negative `Content-Length` returns 400 instead of crashing/hanging the handler; non-object
+  JSON bodies are rejected; idle connections time out after 30 s; API keys are compared in
+  constant time.
+- **Join validation.** `node_id` (charset/length), `address` (IP or RFC-1123 hostname),
+  `port` (bools rejected) and `metadata` (object, <= 16 KiB) are validated; non-string
+  `node_id`/`address` no longer raise. A node_id bound to a client-certificate CN cannot be
+  re-joined by a different identity (HTTP 403).
+- **Prometheus exposition** only exports numeric agent-reported values (no line injection).
+- **Race in `_check_draining_servers`**, which mutated the rings without the lock.
+- **`on_rotation` callback exceptions** no longer abort a rotation cycle.
+- **`drain_period_s` is now honoured** (it was only logged). `RemediationPolicy.drain_period_s`
+  defaults to `None`, meaning "use the remediator's `default_drain_period_s`".
+- `_emergency_server` now considers inner, outer and draining servers, prefers healthy ones
+  and rate-limits its warning log; an orphaned duplicate of it (dead code after a `raise`)
+  was removed.
+- `save_state` fsyncs before the atomic rename.
+
+### Changed
+- **LOCAL_COMMAND remediation no longer uses a shell by default.** The command is parsed
+  with `shlex` and `{server_id}` is substituted per argument. Set
+  `RemediationPolicy(use_shell=True)` to opt back in (the id is then `shlex.quote`d).
+  Commands that relied on pipes/redirects need `use_shell=True`.
+- MasterNode logs a warning when it listens on a non-loopback address with no auth.
+
+### Removed
+- `huddle_cluster_pkg/core.py`: an unreferenced 972-line duplicate of the engine in
+  `huddle_cluster.py` (README now points at the real engine).
+- ~40 unused imports; fixed undefined `Optional`/`Dict` annotations and a `grpc` type import.
+
+### CI
+- New `lint` (ruff F-rules + bandit high-severity) and `extended` (master, remediation,
+  sticky-session, draining, audit-regression tests) jobs.
+
+---
+
 ## [4.29.0] - 2026-11-08
 
 ### Added

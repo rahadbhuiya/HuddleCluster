@@ -411,7 +411,6 @@ class ClusterHA:
             return
         try:
             from huddle_cluster_pkg.cluster_master import NodeRecord
-            import dataclasses
             new_nodes = {}
             for node_id, nd in snapshot.items():
                 rec = NodeRecord(

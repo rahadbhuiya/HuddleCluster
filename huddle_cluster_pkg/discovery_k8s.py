@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
-    from huddle_cluster import HuddleCluster, Server
+    from huddle_cluster import HuddleCluster
 
 log = logging.getLogger("huddle.k8s")
 

@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import hmac
 import http.server
 import json
 import logging
 import re
 import ssl
 import threading
-import time
 import urllib.parse
-from typing import Any
+from typing import Any, Dict, Optional
 
 from huddle_cluster_pkg.auth import JWTAuthError, JWTExpiredError
-from huddle_cluster_pkg.rbac import _role_satisfies
 
 logger = logging.getLogger("huddle_cluster_pkg.cluster_master")
 
 _API_V1 = "/v1"
+
+# Hard cap for request bodies (override with MasterNode._max_body_bytes).
+_MAX_BODY_BYTES = 1024 * 1024
+
+
+class _PayloadTooLarge(Exception):
+    """Raised while reading a request body that exceeds the size cap."""
 _VALID_NODE_STATUSES = {"alive", "dead", "quarantined", "leaving"}
 
 
@@ -25,6 +31,7 @@ def start_master_http_server(master: Any) -> None:
     """Create, optionally wrap with TLS, and start the MasterNode HTTP server."""
 
     class _Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 30   # drop slow/idle clients (slowloris)
         def log_message(self, fmt, *args):   # type: ignore[override]
             logger.debug("HTTP %s", fmt % args)
 
@@ -100,13 +107,26 @@ def start_master_http_server(master: Any) -> None:
             self.wfile.write(data)
 
         def _read_json(self) -> Optional[Dict]:
-            length = int(self.headers.get("Content-Length", 0))
-            if not length:
-                return {}
+            """
+            Parse the JSON object body. Returns None for malformed input
+            (callers answer 400); raises _PayloadTooLarge for oversized bodies
+            (answered 413 by do_POST).
+            """
             try:
-                return json.loads(self.rfile.read(length))
-            except (json.JSONDecodeError, ValueError):
+                length = int(self.headers.get("Content-Length", "0"))
+            except (TypeError, ValueError):
                 return None
+            if length < 0:
+                return None
+            if length == 0:
+                return {}
+            if length > getattr(master, "_max_body_bytes", _MAX_BODY_BYTES):
+                raise _PayloadTooLarge()
+            try:
+                data = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, ValueError):   # incl. UnicodeDecodeError
+                return None
+            return data if isinstance(data, dict) else None
 
         def _check_auth(self, required_permission: str) -> bool:
             """
@@ -148,7 +168,12 @@ def start_master_http_server(master: Any) -> None:
                     pass
 
             if master._api_key_permissions is not None:
-                scopes = master._api_key_permissions.get(token)
+                scopes = None
+                tok = token.encode("utf-8", "replace")
+                for known_key, known_scopes in master._api_key_permissions.items():
+                    # constant-time compare; no early exit so timing leaks nothing
+                    if hmac.compare_digest(known_key.encode("utf-8", "replace"), tok):
+                        scopes = known_scopes
                 if scopes is not None:
                     if required_permission not in scopes:
                         logger.warning(
@@ -577,6 +602,13 @@ def start_master_http_server(master: Any) -> None:
 
 
         def do_POST(self) -> None:
+            try:
+                self._do_POST_impl()
+            except _PayloadTooLarge:
+                self.close_connection = True
+                self._send_json(413, {"ok": False, "error": "request body too large"})
+
+        def _do_POST_impl(self) -> None:
             path = self.path.split("?")[0]
             if master._observability is not None:
                 self._trace_id = master._observability.start_trace(
@@ -668,7 +700,13 @@ def start_master_http_server(master: Any) -> None:
                     self._send_json(400, {"ok": False, "error": "invalid JSON"})
                     return
                 result = master._handle_join(body, tls_client_cn=self._tls_client_cn())
-                self._send_json(200 if result.get("ok") else 400, result)
+                if result.get("ok"):
+                    status = 200
+                elif result.get("code") == "identity_mismatch":
+                    status = 403
+                else:
+                    status = 400
+                self._send_json(status, result)
 
             elif re.match(rf"{_API_V1}/nodes/([^/]+)/heartbeat$", path):
                 if not self._check_auth("nodes:write"):

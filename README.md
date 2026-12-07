@@ -135,7 +135,7 @@ Built-in endpoints when the master is running:
 
 ## Components
 
-- **Core engine (`huddle_cluster_pkg/core.py`)**: dual-ring balancing, EMA anomaly scoring, adaptive thresholds, HTTP health checks, WebSocket draining, and UDP gossip.
+- **Core engine (`huddle_cluster.py`)**: dual-ring balancing, EMA anomaly scoring, adaptive thresholds, HTTP health checks, WebSocket draining, and UDP gossip.
 - **Control plane (`cluster_master.py`, `cluster_agent.py`)**: node registry, heartbeats, RBAC, TLS/mTLS, state persistence, and Prometheus/OTLP observability.
 - **Traffic & resilience**: circuit breaker, token-bucket rate limiter, canary traffic splitting, rolling updater, request hedging, and auto-remediation.
 - **HA & discovery**: Raft-based leader election (`cluster_ha.py`), multi-region routing, Redis shared state, Kubernetes Watch discovery, and Helm charts.

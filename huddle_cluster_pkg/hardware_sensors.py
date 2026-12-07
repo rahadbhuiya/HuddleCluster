@@ -10,7 +10,7 @@ import platform
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 log = logging.getLogger("HuddleCluster.HardwareSensors")

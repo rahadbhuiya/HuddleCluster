@@ -7,7 +7,10 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import contextmanager
-from typing import Generator, List, Optional
+from typing import TYPE_CHECKING, Generator, Optional
+
+if TYPE_CHECKING:
+    import grpc
 
 log = logging.getLogger("huddle.grpc")
 

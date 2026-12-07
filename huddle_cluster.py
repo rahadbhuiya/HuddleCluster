@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -376,6 +376,87 @@ class Server:
         )
 
 
+class _AffinityMap(OrderedDict):
+    """
+    Bounded (LRU) affinity_key -> server_id map with a reverse index.
+
+    Fixes two scalability problems of the previous plain ``dict``:
+      * unbounded growth for high-cardinality keys (session / user ids);
+      * O(n) scan of the whole map on every eviction.
+
+    It remains a drop-in ``dict`` replacement (direct item assignment keeps
+    the reverse index consistent).
+    """
+
+    def __init__(self, max_size: int = 100_000) -> None:
+        super().__init__()
+        self.max_size = max(1, int(max_size))
+        self._by_server: dict = {}
+
+    def _unindex(self, key) -> None:
+        sid = OrderedDict.get(self, key)
+        if sid is not None:
+            keys = self._by_server.get(sid)
+            if keys is not None:
+                keys.discard(key)
+                if not keys:
+                    del self._by_server[sid]
+
+    def __setitem__(self, key, server_id) -> None:
+        if OrderedDict.__contains__(self, key):
+            self._unindex(key)
+        OrderedDict.__setitem__(self, key, server_id)
+        self._by_server.setdefault(server_id, set()).add(key)
+        OrderedDict.move_to_end(self, key)
+        while len(self) > self.max_size:
+            oldest = next(iter(self))
+            self._unindex(oldest)
+            OrderedDict.__delitem__(self, oldest)
+
+    def __delitem__(self, key) -> None:
+        self._unindex(key)
+        OrderedDict.__delitem__(self, key)
+
+    def pop(self, key, *default):
+        if OrderedDict.__contains__(self, key):
+            self._unindex(key)
+        return OrderedDict.pop(self, key, *default)
+
+    def popitem(self, last: bool = True):
+        key, value = OrderedDict.popitem(self, last=last)
+        keys = self._by_server.get(value)
+        if keys is not None:
+            keys.discard(key)
+            if not keys:
+                del self._by_server[value]
+        return key, value
+
+    def setdefault(self, key, default=None):
+        if OrderedDict.__contains__(self, key):
+            return OrderedDict.__getitem__(self, key)
+        self[key] = default
+        return default
+
+    def clear(self) -> None:
+        OrderedDict.clear(self)
+        self._by_server.clear()
+
+    def touch(self, key) -> None:
+        """Mark *key* as recently used (LRU)."""
+        if OrderedDict.__contains__(self, key):
+            OrderedDict.move_to_end(self, key)
+
+    def drop_server(self, server_id: str) -> int:
+        """Remove every binding to *server_id* in O(bindings of that server)."""
+        keys = self._by_server.pop(server_id, None)
+        if not keys:
+            return 0
+        for k in keys:
+            if OrderedDict.__contains__(self, k):
+                OrderedDict.__delitem__(self, k)
+        return len(keys)
+
+
 class HuddleCluster:
     """Penguin-inspired self-organizing server cluster."""
 
@@ -441,6 +522,7 @@ class HuddleCluster:
         hardware_sensor_weight:       float           = 0.35,
         hardware_cpu_throttle_c:      float           = 85.0,
         hardware_gpu_throttle_c:      float           = 82.0,
+        affinity_max_size:            int             = 100_000,
     ):
         if cool_threshold >= heat_threshold:
             raise ValueError(
@@ -484,7 +566,11 @@ class HuddleCluster:
         self._window_start:  float = time.monotonic()
         self._rps_window:    deque = deque(maxlen=60)
 
-        self._affinity_map: dict = {}
+        self._affinity_map = _AffinityMap(max_size=affinity_max_size)
+        self._tls = threading.local()
+        self._remediation_executor = None
+        self._executor_lock = threading.Lock()
+        self._last_emergency_log = 0.0
 
         self._retry_stats: dict = {
             "total_retries":       0,
@@ -634,10 +720,14 @@ class HuddleCluster:
 
     def remove_server(self, server_id: str) -> bool:
         """Gracefully remove a server from the cluster."""
+        return self._with_deferred(lambda: self._remove_server_impl(server_id))
+
+    def _remove_server_impl(self, server_id: str) -> bool:
         with self._lock:
             for s in list(self._inner_ring):
                 if s.id == server_id:
                     self._inner_ring.remove(s)
+                    self._affinity_map.drop_server(server_id)
                     log.info(f"Removed {server_id!r} from inner ring")
                     self._maybe_pull_from_outer("maintain_min")
                     return True
@@ -646,6 +736,7 @@ class HuddleCluster:
                 if s.id == server_id:
                     self._outer_ring.pop(i)
                     heapq.heapify(self._outer_ring)
+                    self._affinity_map.drop_server(server_id)
                     log.info(f"Removed {server_id!r} from outer ring")
                     return True
 
@@ -654,6 +745,9 @@ class HuddleCluster:
 
     def force_evict(self, server_id: str) -> bool:
         """Manually evict a server from the inner ring to the outer ring."""
+        return self._with_deferred(lambda: self._force_evict_impl(server_id))
+
+    def _force_evict_impl(self, server_id: str) -> bool:
         with self._lock:
             for s in list(self._inner_ring):
                 if s.id == server_id:
@@ -662,12 +756,28 @@ class HuddleCluster:
         return False
 
     def _emergency_server(self) -> Optional[Server]:
-        """Fallback when the inner ring is unexpectedly empty."""
-        if self._outer_ring:
-            return self._outer_ring[0]
-        for s, _, _ in self._draining_servers.values():
-            return s
-        return None
+        """
+        Thundering-herd fallback: the inner ring is empty, so route to the
+        least-hot server from anywhere in the cluster (preferring healthy
+        ones) instead of failing the request.
+        """
+        candidates = (
+            list(self._inner_ring)
+            + list(self._outer_ring)
+            + [srv for srv, _, _ in self._draining_servers.values()]
+        )
+        if not candidates:
+            return None
+        pool = [s for s in candidates if s.metrics.is_healthy] or candidates
+        best = min(pool, key=lambda s: s.temperature)
+        now = time.monotonic()
+        if now - self._last_emergency_log >= 1.0:   # don't log once per request
+            self._last_emergency_log = now
+            log.warning(
+                f"  Inner ring empty! Emergency routing to {best.id!r} "
+                f"(temp={best.temperature:.3f}). Check your thresholds."
+            )
+        return best
 
 
     def get_server(self, affinity_key: Optional[str] = None) -> Optional[Server]:
@@ -689,6 +799,7 @@ class HuddleCluster:
             if bound_id is not None:
                 bound_server = inner_ids.get(bound_id)
                 if bound_server is not None and bound_server.metrics.is_healthy:
+                    self._affinity_map.touch(affinity_key)
                     return bound_server
 
             server = self._inner_ring[0]
@@ -1052,26 +1163,81 @@ class HuddleCluster:
             attempts=len(tried_ids),
             tried_server_ids=tried_ids,
         )
+    # ------------------------------------------------------------------
+    # Deferred actions: user callbacks / remediation must never run while
+    # the cluster lock is held, otherwise get_server() stalls for as long
+    # as a subprocess / webhook takes.
+    # ------------------------------------------------------------------
+    def _run_one(self, fn) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            log.warning(f"deferred action failed: {exc}")
+
+    def _dispatch(self, fn, slow: bool = False) -> None:
+        pending = getattr(self._tls, "pending", None)
+        if pending is None:
+            self._run_one(fn)
+        else:
+            pending.append((fn, slow))
+
+    def _with_deferred(self, fn, background_actions: bool = False):
+        if getattr(self._tls, "pending", None) is not None:
+            return fn()
+        self._tls.pending = []
+        try:
+            return fn()
+        finally:
+            pending, self._tls.pending = self._tls.pending, None
+            for action, slow in pending:
+                if slow and background_actions:
+                    self._ensure_remediation_executor().submit(self._run_one, action)
+                else:
+                    self._run_one(action)
+
+    def _ensure_remediation_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        with self._executor_lock:
+            if self._remediation_executor is None:
+                self._remediation_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=2, thread_name_prefix="huddle-remediate"
+                )
+            return self._remediation_executor
+
+    def _safe_on_rotation(self, event: "RotationEvent") -> None:
+        if self._on_rotation:
+            try:
+                self._on_rotation(event)
+            except Exception as exc:
+                log.warning(f"on_rotation callback error: {exc}")
+
+    def _safe_on_eviction(self, server: "Server", reason: "EvictionReason") -> None:
+        if self._on_eviction:
+            try:
+                self._on_eviction(server, reason)
+            except Exception as exc:
+                log.warning(f"on_eviction callback error: {exc}")
+
+    def _begin_and_defer_remediation(self, server_id: str, policy, details: dict) -> None:
+        """Mark quarantine now (cheap, under lock); run the slow action later."""
+        if self._remediator.begin_remediation(server_id, policy):
+            rem = self._remediator
+            self._dispatch(
+                lambda: rem.execute_remediation(server_id, policy, details),
+                slow=True,
+            )
+
+    def rotate(self, background_actions: bool = False) -> bool:
         """
-        FIX (Thundering Herd edge case):
-        When inner ring is completely empty, pick least-hot server
-        from anywhere in the cluster. Log a warning.
+        Run one full rotation cycle (the penguin huddle step).
+
+        Callbacks and remediation actions are executed *after* the cluster
+        lock is released. With ``background_actions=True`` (used by the
+        rotation daemon) slow remediation actions run on a worker pool so
+        they cannot delay the next rotation either.
         """
-        all_servers = list(self._inner_ring) + list(self._outer_ring)
-        if not all_servers:
-            log.error("Emergency server requested but cluster is empty!")
-            return None
+        return self._with_deferred(self._rotate_impl, background_actions)
 
-        best = min(all_servers, key=lambda s: s.temperature)
-        log.warning(
-            f"  Inner ring empty! Emergency routing to {best.id!r} "
-            f"(temp={best.temperature:.3f}). Check your thresholds."
-        )
-        return best
-
-
-    def rotate(self) -> bool:
-        """Run one full rotation cycle (the penguin huddle step)."""
+    def _rotate_impl(self) -> bool:
         if self._adaptive:
             self.heat_threshold, self.cool_threshold = self._adaptive.maybe_adapt()
 
@@ -1146,7 +1312,7 @@ class HuddleCluster:
                         try:
                             pol = self._remediator.record_circuit_breaker_open(server.id)
                             if pol:
-                                self._remediator.trigger_remediation(
+                                self._begin_and_defer_remediation(
                                     server.id, pol, {"reason": "circuit_breaker_open", "error_rate": server.metrics.error_rate}
                                 )
                         except Exception as _cb_exc:
@@ -1155,7 +1321,7 @@ class HuddleCluster:
             if self._remediator:
                 try:
                     for s_id, pol in self._remediator.check_stale_cooling_ring():
-                        self._remediator.trigger_remediation(
+                        self._begin_and_defer_remediation(
                             s_id, pol, {"reason": "stale_outer_ring", "timestamp": time.time()}
                         )
                 except Exception as _stale_exc:
@@ -1189,9 +1355,7 @@ class HuddleCluster:
         server.last_rotated            = now
         server.rotation_count         += 1
 
-        stale_keys = [k for k, v in self._affinity_map.items() if v == server.id]
-        for k in stale_keys:
-            del self._affinity_map[k]
+        self._affinity_map.drop_server(server.id)
         server._consecutive_evictions += 1
 
         if reason == EvictionReason.ABSOLUTE_LATENCY:
@@ -1233,14 +1397,8 @@ class HuddleCluster:
             temperature=server.temperature,
         )
         self._rotation_log.append(event)
-        if self._on_rotation:
-            self._on_rotation(event)
-
-        if self._on_eviction:
-            try:
-                self._on_eviction(server, reason)
-            except Exception as exc:
-                log.warning(f"on_eviction callback error: {exc}")
+        self._dispatch(lambda: self._safe_on_rotation(event))
+        self._dispatch(lambda: self._safe_on_eviction(server, reason))
 
         log.info(
             f" {server.id!r} inner->outer  "
@@ -1265,7 +1423,7 @@ class HuddleCluster:
             try:
                 matched_pol = self._remediator.record_eviction(server.id, server.temperature)
                 if matched_pol:
-                    self._remediator.trigger_remediation(
+                    self._begin_and_defer_remediation(
                         server.id,
                         matched_pol,
                         {
@@ -1302,8 +1460,7 @@ class HuddleCluster:
             temperature=server.temperature,
         )
         self._rotation_log.append(event)
-        if self._on_rotation:
-            self._on_rotation(event)
+        self._dispatch(lambda: self._safe_on_rotation(event))
 
         log.info(
             f" {server.id!r} outer->inner  "
@@ -1428,6 +1585,12 @@ class HuddleCluster:
         if self._hedging_executor:
             self._hedging_executor.shutdown(wait=False, cancel_futures=True)
             self._hedging_executor = None
+        if self._remediator and hasattr(self._remediator, "shutdown"):
+            self._remediator.shutdown()
+        with self._executor_lock:
+            if self._remediation_executor:
+                self._remediation_executor.shutdown(wait=False, cancel_futures=True)
+                self._remediation_executor = None
         if self._gossip_agent:
             self._gossip_agent.stop()
         log.info("HuddleCluster stopped")
@@ -1443,17 +1606,27 @@ class HuddleCluster:
                     for s in self.all_servers():
                         s.update_temperature()
 
-                self._check_draining_servers()
+                self._check_draining_servers(background_actions=True)
                 self._update_ramps()
-                self.rotate()
+                self.rotate(background_actions=True)
 
             except Exception as exc:
                 log.exception(f"Rotation loop error: {exc}")
 
             time.sleep(interval)
 
-    def _check_draining_servers(self) -> None:
+    def _check_draining_servers(self, background_actions: bool = False) -> None:
         """Complete eviction for servers whose drain period has finished."""
+        if not self._draining_servers:
+            return
+
+        def _locked() -> None:
+            with self._lock:      # previously mutated rings without the lock
+                self._check_draining_impl()
+
+        self._with_deferred(_locked, background_actions)
+
+    def _check_draining_impl(self) -> None:
         if not self._draining_servers:
             return
 
@@ -2537,6 +2710,8 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                 ) as fh:
                     tmp_path = fh.name
                     json.dump(state, fh, indent=2)
+                    fh.flush()
+                    os.fsync(fh.fileno())
                 os.replace(tmp_path, target)
                 tmp_path = None
             except Exception:
