@@ -248,7 +248,7 @@ def cmd_master_start(args: argparse.Namespace) -> None:
     master._on_purged      = on_purged
     master.start()
 
-    print(f"\nHuddleCluster Master")
+    print("\nHuddleCluster Master")
     print(f"  Listening : {args.host}:{args.port}")
     print(f"  HB timeout: {args.timeout}s")
     print(f"  Flap rule : quarantine after {args.flap_threshold} deaths / "
@@ -313,7 +313,7 @@ def cmd_agent_start(args: argparse.Namespace) -> None:
     )
     agent.start(retry=args.retry)
 
-    print(f"\nHuddleCluster Agent")
+    print("\nHuddleCluster Agent")
     print(f"  Node ID  : {args.id}")
     print(f"  Address  : {agent.address}:{args.port}")
     print(f"  Master   : {args.master}")
@@ -378,7 +378,7 @@ def cmd_nodes_status(args: argparse.Namespace) -> None:
 def cmd_cluster_status(args: argparse.Namespace) -> None:
     data = _get(args.master, f"{_API_V1}/status", args.api_key)
 
-    print(f"\nHuddleCluster Status")
+    print("\nHuddleCluster Status")
     print(f"  Master      : {data.get('master')}")
     print(f"  Uptime      : {data.get('uptime_sec')}s")
     print(f"  Total nodes : {data.get('total_nodes', 0)}")
