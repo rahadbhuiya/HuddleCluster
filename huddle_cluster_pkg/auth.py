@@ -63,9 +63,12 @@ class TokenClaims:
 
     def has_permission(self, required_scope: str) -> bool:
         """Check if claims grant the given permission scope."""
-        if "admin" in self.role.lower() or "*:*" in self.scopes or "all" in self.scopes:
+        # Exact role match: the previous substring test ("admin" in role) granted
+        # full access to roles such as "nonadmin" or "admin-readonly".
+        scopes = self.scopes if isinstance(self.scopes, (list, tuple, set, frozenset)) else ()
+        if str(self.role).strip().lower() == "admin" or "*:*" in scopes or "all" in scopes:
             return True
-        return required_scope in self.scopes
+        return required_scope in scopes
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize claims to a JSON-compatible dictionary."""
@@ -73,6 +76,11 @@ class TokenClaims:
         if self.jti is None:
             d.pop("jti", None)
         return d
+
+
+_RESERVED_CLAIMS = frozenset(
+    {"sub", "role", "scopes", "exp", "iat", "iss", "token_type", "jti"}
+)
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -222,6 +230,11 @@ class JWTManager:
             "jti":        secrets.token_hex(8),
         }
         if custom_claims:
+            clash = sorted(set(custom_claims) & _RESERVED_CLAIMS)
+            if clash:
+                raise ValueError(
+                    f"custom_claims may not override reserved claims: {', '.join(clash)}"
+                )
             claims_dict.update(custom_claims)
 
         header = {"alg": "HS256", "typ": "JWT"}
@@ -244,6 +257,8 @@ class JWTManager:
         expected_type: Optional[str] = "access",
     ) -> TokenClaims:
         """Verify cryptographic signature, check expiration, and return TokenClaims."""
+        if not isinstance(token, str):
+            raise JWTFormatError("JWT must be a string")
         parts = token.strip().split(".")
         if len(parts) != 3:
             raise JWTFormatError("JWT must contain exactly three dot-separated components")
@@ -275,7 +290,22 @@ class JWTManager:
         except Exception as e:
             raise JWTFormatError(f"Failed to parse JWT payload: {e}")
 
+        if not isinstance(payload, dict):
+            raise JWTFormatError("JWT payload must be a JSON object")
+
         exp = payload.get("exp", 0)
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            raise JWTInvalidClaimsError("'exp' claim must be a number")
+        scopes_claim = payload.get("scopes", [])
+        if not isinstance(scopes_claim, list) or not all(isinstance(x, str) for x in scopes_claim):
+            raise JWTInvalidClaimsError("'scopes' claim must be a list of strings")
+        for _k in ("sub", "role"):
+            if _k in payload and not isinstance(payload[_k], str):
+                raise JWTInvalidClaimsError(f"'{_k}' claim must be a string")
+        if "iss" in payload and payload["iss"] != self.issuer:
+            raise JWTInvalidClaimsError(
+                f"Unexpected issuer {payload['iss']!r}, expected {self.issuer!r}"
+            )
         now = time.time()
         if (now - self.clock_skew) > exp:
             raise JWTExpiredError(

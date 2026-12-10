@@ -7,7 +7,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+- **HA registry takeover (critical).** `/v1/ha/vote` and `/v1/ha/sync` were unauthenticated
+  even when API-key/JWT auth was enabled: anyone could POST a higher `term` plus a forged
+  `state_snapshot` and overwrite the node registry / become leader. They now require
+  `X-Huddle-Peer-Token` (`ClusterHA(peer_token=...)`, constant-time compare). With API-key/JWT
+  auth enabled and **no** `peer_token` configured they are rejected (401) - set the same
+  `peer_token` on every master. Inputs are validated (integer terms, http(s) leader URL, bounded
+  and per-entry validated snapshots) instead of crashing the handler on `int("abc")`.
+- **JWT privilege escalation.** `has_permission` used a substring test (`"admin" in role`), so
+  roles like `nonadmin`, `sysadmin` or `admin-readonly` had full access; it is now an exact match.
+  `custom_claims` can no longer override `role/scopes/exp/iss/sub/iat/jti/token_type`; claim
+  types (`exp`, `scopes`, `sub`, `role`) and `iss` are validated on decode.
+- **/auth/token:** constant-time password compare (also for unknown users), per-IP and per-user
+  failure throttle (HTTP 429), string-type validation.
+- **Stored XSS** in the master dashboard: heartbeat `metrics` (agent-controlled, previously
+  unbounded) are sanitised on ingest (bounded flat dict, finite numbers, short strings) and the
+  UI HTML-escapes node id / address / status / metrics. The standalone dashboard escapes server ids.
+- **Admin API (`serve_admin`)**: optional `auth_token` (Bearer / `X-Admin-Token`); without a token
+  foreign `Host` headers (DNS rebinding) and POSTs with an `Origin` header (CSRF) are rejected;
+  warning when bound to a non-loopback address without a token; threaded server with timeouts.
+- Gossip table (unauthenticated UDP) is bounded (1024 peers), expires silent peers and validates
+  datagram shape.
+
 ### Fixed
+- Standalone dashboard: one connected SSE viewer blocked every other request and made
+  `stop_dashboard()` hang (single-threaded server + infinite handler). Now threaded and stoppable.
+- NaN/inf accepted for server weights, traffic-ramp parameters (`inf` target sent 100% of traffic
+  to one server) and latency samples; all are now rejected / ignored.
+- Demo banner printed a stale version.
+
 - **Lock held during slow actions.** `rotate()` / `force_evict()` / `remove_server()` /
   draining completion now run user callbacks and remediation *after* releasing the
   cluster lock. Previously a remediation subprocess (15 s) or webhook (10 s) blocked every

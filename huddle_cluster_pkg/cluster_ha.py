@@ -4,6 +4,7 @@ Raft-based leader election and state replication for MasterNode high availabilit
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -27,6 +28,29 @@ PARTITION_ISOLATED_MINORITY = "isolated_minority"
 PARTITION_HEALING           = "healing"
 
 
+_MAX_SNAPSHOT_NODES = 10_000
+_PEER_ID_MAX = 128
+
+
+def _valid_peer_id(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= _PEER_ID_MAX and value.isprintable()
+
+
+def _valid_term(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**62
+
+
+def _valid_leader_url(value: Any) -> bool:
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return False
+    import urllib.parse as _up
+    try:
+        u = _up.urlparse(value)
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and bool(u.hostname)
+
+
 class ClusterHA:
     """Simplified Raft HA layer with Split-Brain Detection & Auto-Healing. Attach to a MasterNode::"""
 
@@ -41,8 +65,16 @@ class ClusterHA:
         state_file: Optional[str] = None,
         quorum_timeout_sec: Optional[float] = None,
         auto_heal_enabled: bool = True,
+        peer_token: Optional[str] = None,
     ) -> None:
-        """Args:"""
+        """
+        Args:
+            peer_token: shared secret that authenticates peer-to-peer RPCs
+                (``/ha/vote`` and ``/ha/sync``). Sent as ``X-Huddle-Peer-Token``
+                and verified in constant time. Required whenever the master has
+                API-key / JWT auth enabled; all peers must use the same value.
+        """
+        self._peer_token       = peer_token or None
         self._id               = node_id
         self._peers            = list(peers or [])
         self._base_timeout     = election_timeout_sec
@@ -350,10 +382,21 @@ class ClusterHA:
     
     
 
+    def has_peer_token(self) -> bool:
+        return self._peer_token is not None
+
+    def verify_peer_token(self, presented: Optional[str]) -> bool:
+        """Constant-time check of the ``X-Huddle-Peer-Token`` header."""
+        if self._peer_token is None or not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(self._peer_token.encode(), presented.encode("utf-8", "replace"))
+
     def handle_vote_request(
         self, candidate_id: str, candidate_term: int
     ) -> Dict[str, Any]:
         """RequestVote RPC handler."""
+        if not _valid_peer_id(candidate_id) or not _valid_term(candidate_term):
+            return {"vote_granted": False, "term": self._term, "error": "invalid request"}
         with self._lock:
             if candidate_term < self._term:
                 return {"vote_granted": False, "term": self._term}
@@ -382,6 +425,14 @@ class ClusterHA:
         state_snapshot: Optional[Dict] = None,
     ) -> Dict[str, Any]:
         """AppendEntries RPC handler (heartbeat + optional state sync)."""
+        if (
+            not _valid_peer_id(leader_id)
+            or not _valid_term(term)
+            or not (leader_url == "" or _valid_leader_url(leader_url))
+            or (state_snapshot is not None and not isinstance(state_snapshot, dict))
+            or (isinstance(state_snapshot, dict) and len(state_snapshot) > _MAX_SNAPSHOT_NODES)
+        ):
+            return {"success": False, "term": self._term, "error": "invalid request"}
         with self._lock:
             if term < self._term:
                 return {"success": False, "term": self._term}
@@ -410,9 +461,22 @@ class ClusterHA:
         if self._master is None:
             return
         try:
-            from huddle_cluster_pkg.cluster_master import NodeRecord
+            from huddle_cluster_pkg.cluster_master import NodeRecord, _NODE_ID_RE, _valid_address
             new_nodes = {}
             for node_id, nd in snapshot.items():
+                port = nd.get("port") if isinstance(nd, dict) else None
+                if (
+                    not isinstance(nd, dict)
+                    or not isinstance(node_id, str)
+                    or nd.get("node_id") != node_id
+                    or not _NODE_ID_RE.match(node_id)
+                    or not isinstance(nd.get("address"), str)
+                    or not _valid_address(nd["address"])
+                    or isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535
+                    or not isinstance(nd.get("metadata", {}), dict)
+                ):
+                    logger.warning("HA '%s': ignoring invalid node entry in snapshot", self._id)
+                    continue
                 rec = NodeRecord(
                     node_id         = nd["node_id"],
                     address         = nd["address"],
@@ -651,5 +715,7 @@ class ClusterHA:
         data = json.dumps(payload).encode()
         req  = urllib.request.Request(url, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
+        if self._peer_token:
+            req.add_header("X-Huddle-Peer-Token", self._peer_token)
         with urllib.request.urlopen(req, timeout=self._rpc_timeout) as r:
             return json.loads(r.read())

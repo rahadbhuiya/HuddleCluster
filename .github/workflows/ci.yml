@@ -158,6 +158,6 @@ jobs:
           cache: pip
       - run: pip install -e . pytest pytest-timeout
       - run: |
-          pytest tests/test_audit_fixes.py tests/test_auto_remediation.py \
+          pytest tests/test_audit_fixes.py tests/test_audit_round2.py tests/test_auto_remediation.py \
                  tests/test_sticky_sessions.py tests/test_draining.py \
                  tests/test_cluster_master.py -q --timeout=120

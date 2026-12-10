@@ -9,6 +9,7 @@ import logging
 import re
 import ssl
 import threading
+import time
 import urllib.parse
 from typing import Any, Dict, Optional
 
@@ -29,6 +30,41 @@ _VALID_NODE_STATUSES = {"alive", "dead", "quarantined", "leaving"}
 
 def start_master_http_server(master: Any) -> None:
     """Create, optionally wrap with TLS, and start the MasterNode HTTP server."""
+
+    # --- brute-force throttle for /auth/token (per IP+user and per IP) ---
+    _fail_lock = threading.Lock()
+    _fails: Dict[str, Any] = {}
+    _FAIL_WINDOW_S, _FAIL_MAX_USER, _FAIL_MAX_IP, _FAIL_TABLE_MAX = 60.0, 5, 20, 10_000
+
+    def _fail_keys(ip: str, user: str):
+        return (f"u:{ip}:{user}", f"ip:{ip}")
+
+    def _login_blocked(ip: str, user: str) -> bool:
+        now = time.monotonic()
+        with _fail_lock:
+            for key, limit in zip(_fail_keys(ip, user), (_FAIL_MAX_USER, _FAIL_MAX_IP)):
+                rec = _fails.get(key)
+                if rec and now - rec[1] < _FAIL_WINDOW_S and rec[0] >= limit:
+                    return True
+        return False
+
+    def _login_failed(ip: str, user: str) -> None:
+        now = time.monotonic()
+        with _fail_lock:
+            if len(_fails) >= _FAIL_TABLE_MAX:
+                for k in [k for k, v in _fails.items() if now - v[1] >= _FAIL_WINDOW_S]:
+                    del _fails[k]
+                if len(_fails) >= _FAIL_TABLE_MAX:
+                    _fails.clear()
+            for key in _fail_keys(ip, user):
+                cnt, start = _fails.get(key, (0, now))
+                if now - start >= _FAIL_WINDOW_S:
+                    cnt, start = 0, now
+                _fails[key] = (cnt + 1, start)
+
+    def _login_ok(ip: str, user: str) -> None:
+        with _fail_lock:
+            _fails.pop(_fail_keys(ip, user)[0], None)
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         timeout = 30   # drop slow/idle clients (slowloris)
@@ -601,6 +637,26 @@ def start_master_http_server(master: Any) -> None:
                 self._send_json(404, {"ok": False, "error": "not found"})
 
 
+        def _ha_peer_ok(self) -> bool:
+            """
+            /ha/vote and /ha/sync can replace the node registry and the leader,
+            so they must be authenticated. With a configured peer_token it is
+            verified in constant time; without one they are only reachable when
+            the master runs with no authentication at all (legacy open mode).
+            """
+            ha = master._ha
+            if ha.has_peer_token():
+                if ha.verify_peer_token(self.headers.get("X-Huddle-Peer-Token")):
+                    return True
+                self._send_json(401, {"ok": False, "error": "invalid or missing peer token"})
+                return False
+            if master._api_keys is None and master._jwt_manager is None:
+                return True
+            self._send_json(401, {"ok": False, "error": (
+                "peer authentication required: configure ClusterHA(peer_token=...) "
+                "on every master when API-key/JWT auth is enabled")})
+            return False
+
         def do_POST(self) -> None:
             try:
                 self._do_POST_impl()
@@ -619,21 +675,25 @@ def start_master_http_server(master: Any) -> None:
                     self._send_json(503, {"ok": False,
                         "error": "HA is not enabled"})
                     return
+                if not self._ha_peer_ok():
+                    return
                 body = self._read_json()
                 if body is None:
                     self._send_json(400, {"ok": False, "error": "invalid JSON"})
                     return
                 result = master._ha.handle_vote_request(
                     candidate_id=body.get("candidate_id", ""),
-                    candidate_term=int(body.get("candidate_term", 0)),
+                    candidate_term=body.get("candidate_term", 0),
                 )
-                self._send_json(200, result)
+                self._send_json(400 if result.get("error") else 200, result)
                 return
 
             elif path == f"{_API_V1}/ha/sync":
                 if master._ha is None:
                     self._send_json(503, {"ok": False,
                         "error": "HA is not enabled"})
+                    return
+                if not self._ha_peer_ok():
                     return
                 body = self._read_json()
                 if body is None:
@@ -642,10 +702,10 @@ def start_master_http_server(master: Any) -> None:
                 result = master._ha.handle_append_entries(
                     leader_id=body.get("leader_id", ""),
                     leader_url=body.get("leader_url", ""),
-                    term=int(body.get("term", 0)),
+                    term=body.get("term", 0),
                     state_snapshot=body.get("state_snapshot"),
                 )
-                self._send_json(200, result)
+                self._send_json(400 if result.get("error") else 200, result)
                 return
 
             elif path == f"{_API_V1}/auth/token":
@@ -661,10 +721,28 @@ def start_master_http_server(master: Any) -> None:
                 if not username or not password:
                     self._send_json(400, {"ok": False, "error": "username and password required"})
                     return
+                if (
+                    not isinstance(username, str) or not isinstance(password, str)
+                    or len(username) > 256 or len(password) > 1024
+                ):
+                    self._send_json(400, {"ok": False, "error": "username and password must be strings"})
+                    return
+                client_ip = self.client_address[0] if self.client_address else "?"
+                if _login_blocked(client_ip, username):
+                    self._send_json(429, {"ok": False, "error": "too many failed logins; retry later"})
+                    return
                 user_conf = master._jwt_users.get(username)
-                if not user_conf or user_conf.get("password") != password:
+                stored = str((user_conf or {}).get("password", "")) if user_conf else ""
+                # always run one constant-time compare (also for unknown users)
+                pw_ok = hmac.compare_digest(
+                    (stored or "\0unknown-user\0").encode("utf-8", "replace"),
+                    password.encode("utf-8", "replace"),
+                )
+                if not user_conf or not pw_ok:
+                    _login_failed(client_ip, username)
                     self._send_json(401, {"ok": False, "error": "invalid credentials"})
                     return
+                _login_ok(client_ip, username)
                 role = user_conf.get("role", "viewer")
                 scopes = user_conf.get("scopes")
                 tokens = master._jwt_manager.create_token_pair(sub=username, role=role, scopes=scopes)
@@ -680,7 +758,7 @@ def start_master_http_server(master: Any) -> None:
                     self._send_json(503, {"ok": False, "error": "JWT authentication not configured on master"})
                     return
                 refresh_token = body.get("refresh_token")
-                if not refresh_token:
+                if not refresh_token or not isinstance(refresh_token, str):
                     self._send_json(400, {"ok": False, "error": "refresh_token required"})
                     return
                 try:

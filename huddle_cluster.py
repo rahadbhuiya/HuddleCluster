@@ -7,8 +7,10 @@ from __future__ import annotations
 import concurrent.futures
 import heapq
 import http.server
+import hmac
 import json
 import logging
+import math
 import os
 import queue as _queue
 import random
@@ -85,6 +87,8 @@ class ServerMetrics:
 
     def record_latency(self, ms: float) -> None:
         """Push one latency sample into both the EMA window and the histogram window."""
+        if not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+            return   # NaN / inf / negative samples would poison the averages
         self._latency_window.append(ms)
         self._histogram_window.append(ms)
         if self._latency_window:
@@ -300,6 +304,8 @@ class Server:
         """weight: capacity multiplier. A server with weight=2.0 needs to reach 2x the base heat_threshold before eviction. Use for larger instances that can handle proportionally more load."""
         if weight <= 0:
             raise ValueError("weight must be > 0")
+        if not math.isfinite(weight):
+            raise ValueError("weight must be finite")
         self.id     = id
         self.host   = host
         self.port   = port
@@ -992,6 +998,11 @@ class HuddleCluster:
         ramp_sec:       float = 60.0,
     ) -> TrafficRamp:
         """Gradually increase traffic to a server (canary / rolling deploy)."""
+        for _name, _val in (("initial_weight", initial_weight),
+                            ("target_weight", target_weight),
+                            ("ramp_sec", ramp_sec)):
+            if not math.isfinite(_val):
+                raise ValueError(f"{_name} must be a finite number, got {_val}")
         if initial_weight <= 0:
             raise ValueError(f"initial_weight must be > 0, got {initial_weight}")
         if target_weight <= 0:
@@ -2213,16 +2224,60 @@ class HuddleCluster:
     
     
 
-    def serve_admin(self, port: int = 9000, host: str = "127.0.0.1") -> int:
-        """Start a lightweight HTTP admin API on the given port."""
+    def serve_admin(
+        self,
+        port: int = 9000,
+        host: str = "127.0.0.1",
+        auth_token: Optional[str] = None,
+    ) -> int:
+        """
+        Start a lightweight HTTP admin API on the given port.
+
+        auth_token: if set, every request must carry ``Authorization: Bearer <token>``
+        (or ``X-Admin-Token``). Without a token the API is open, so it is protected
+        against browser-driven attacks instead: requests with a foreign ``Host``
+        header (DNS rebinding) and POSTs carrying an ``Origin`` header (cross-site
+        form/fetch, CSRF) are rejected. Binding to a non-loopback host without a
+        token logs a warning.
+        """
         if self._admin_server is not None:
             raise RuntimeError("Admin server is already running.")
 
         cluster = self
+        _loopback = host in ("127.0.0.1", "localhost", "::1")
+        if auth_token is None and not _loopback:
+            log.warning(
+                "Admin API bound to %s WITHOUT auth_token: anyone who can reach it can "
+                "evict servers and change health state. Pass serve_admin(auth_token=...).",
+                host,
+            )
 
         class _AdminHandler(http.server.BaseHTTPRequestHandler):
+            timeout = 15   # the server handles requests one at a time: never wait forever
+
             def log_message(self, *args):
                 pass
+
+            def _guard(self) -> bool:
+                """Return True if the request may proceed (else a response was sent)."""
+                if auth_token is not None:
+                    presented = self.headers.get("X-Admin-Token") or ""
+                    authz = self.headers.get("Authorization") or ""
+                    if authz.lower().startswith("bearer "):
+                        presented = authz[7:].strip()
+                    if not hmac.compare_digest(auth_token.encode(), presented.encode("utf-8", "replace")):
+                        self._send_error("unauthorized", 401)
+                        return False
+                    return True
+                if _loopback:
+                    hostname = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+                    if hostname not in ("127.0.0.1", "localhost", "::1", ""):
+                        self._send_error("forbidden: unexpected Host header", 403)
+                        return False
+                if self.command == "POST" and self.headers.get("Origin"):
+                    self._send_error("forbidden: cross-origin request", 403)
+                    return False
+                return True
 
             def _send_json(self, data: object, status: int = 200) -> None:
                 body = json.dumps(data, indent=2).encode()
@@ -2240,6 +2295,8 @@ class HuddleCluster:
                 self._send_json({"error": msg}, status)
 
             def do_GET(self):
+                if not self._guard():
+                    return
                 p = self.path.rstrip("/")
                 if p == "/admin/health":
                     self._send_json(cluster.health_report())
@@ -2267,8 +2324,10 @@ class HuddleCluster:
                     self._send_error("Unknown endpoint", 404)
 
             def do_POST(self):
+                if not self._guard():
+                    return
                 parsed = urllib.parse.urlparse(self.path)
-                path   = parsed.path.rstrip("/")
+                path   = urllib.parse.unquote(parsed.path).rstrip("/")
                 params = dict(urllib.parse.parse_qsl(parsed.query))
 
                 if path.startswith("/admin/evict/"):
@@ -2303,7 +2362,7 @@ class HuddleCluster:
                             ramp_sec=      float(params.get("ramp_sec", 60.0)),
                         )
                         self._send_json(ramp.to_dict())
-                    except ValueError as exc:
+                    except (ValueError, OverflowError) as exc:
                         self._send_error(str(exc), 400)
 
                 elif path.startswith("/admin/stop_ramp/"):
@@ -2314,8 +2373,12 @@ class HuddleCluster:
                 else:
                     self._send_error("Unknown endpoint", 404)
 
-        class _ReuseAdminServer(http.server.HTTPServer):
+        class _ReuseAdminServer(http.server.ThreadingHTTPServer):
             allow_reuse_address = True
+            daemon_threads      = True
+
+            def handle_error(self, request, client_address):   # client hang-ups are routine
+                log.debug("HTTP client %s disconnected / errored", client_address)
 
         srv = _ReuseAdminServer((host, port), _AdminHandler)
         self._admin_port   = srv.server_address[1]
@@ -2355,6 +2418,8 @@ class HuddleCluster:
             raise RuntimeError("Dashboard server is already running.")
 
         cluster = self
+        self._dashboard_stop = threading.Event()
+        _stop_evt = self._dashboard_stop
         _DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2433,11 +2498,12 @@ function tempColor(t){
   if(t<0.6)return'#f59e0b';
   return'#ef4444';
 }
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function render(d){
   // Stats row
   document.getElementById('stats').innerHTML=`
     <div class="card"><h2>Status</h2>
-      <div class="stat" style="color:${d.status==='healthy'?'#22c55e':'#ef4444'}">${d.status}</div>
+      <div class="stat" style="color:${d.status==='healthy'?'#22c55e':'#ef4444'}">${esc(d.status)}</div>
       <div class="stat-sub">inner ${d.inner_count} / outer ${d.outer_count}</div>
     </div>
     <div class="card"><h2>Avg Temp (inner)</h2>
@@ -2458,14 +2524,14 @@ function render(d){
     </div>
     <div class="card"><h2>Canary Ramps</h2>
       <div class="stat">${d.canary_ramps.length}</div>
-      <div class="stat-sub">${d.canary_ramps.map(r=>r.server_id+' '+r.progress_pct+'%').join(', ')||'none'}</div>
+      <div class="stat-sub">${d.canary_ramps.map(r=>esc(r.server_id)+' '+esc(r.progress_pct)+'%').join(', ')||'none'}</div>
     </div>`;
 
   // Servers
   const inner=d.inner_ring.map(s=>`
     <div class="server">
       <span class="health ${s.is_healthy!==false?'h-ok':'h-bad'}"></span>
-      <span class="server-id">${s.id}</span>
+      <span class="server-id">${esc(s.id)}</span>
       <span class="badge badge-inner">inner</span>
       <span class="ms">${s.avg_latency_ms}ms</span>
       <div class="temp-bar"><div class="temp-fill"
@@ -2474,13 +2540,13 @@ function render(d){
   const drain=(d.draining_ring||[]).map(s=>`
     <div class="server">
       <span class="health h-bad"></span>
-      <span class="server-id">${s.id}</span>
+      <span class="server-id">${esc(s.id)}</span>
       <span class="badge badge-drain">draining ${s.active_connections} conn</span>
     </div>`).join('');
   const outer=d.outer_ring.map(s=>`
     <div class="server">
       <span class="health ${s.cold_start?'h-bad':'h-ok'}"></span>
-      <span class="server-id">${s.id}</span>
+      <span class="server-id">${esc(s.id)}</span>
       <span class="badge badge-outer">outer</span>
       <span class="ms">${s.avg_latency_ms}ms</span>
     </div>`).join('');
@@ -2491,8 +2557,8 @@ function render(d){
 
   // Rotations
   const rows=(d.recent_rotations||[]).slice(-10).reverse().map(r=>`
-    <tr><td>${r.server_id}</td><td>${r.direction}</td>
-    <td>${r.reason}</td><td>${(r.temperature*100).toFixed(1)}%</td>
+    <tr><td>${esc(r.server_id)}</td><td>${esc(r.direction)}</td>
+    <td>${esc(r.reason)}</td><td>${(r.temperature*100).toFixed(1)}%</td>
     <td class="ts">recent</td></tr>`).join('');
   document.querySelector('#rotations tbody').innerHTML=rows||
     '<tr><td colspan="5" style="color:var(--muted)">No rotations yet</td></tr>';
@@ -2529,13 +2595,13 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                     self.send_header("X-Accel-Buffering", "no")
                     self.end_headers()
                     try:
-                        while True:
+                        while not _stop_evt.is_set():
                             report = cluster.health_report()
                             payload = json.dumps(report)
                             msg = f"data: {payload}\n\n"
                             self.wfile.write(msg.encode())
                             self.wfile.flush()
-                            time.sleep(2.0)
+                            _stop_evt.wait(2.0)
                     except (BrokenPipeError, ConnectionResetError,
                             ConnectionAbortedError, OSError):
                         pass
@@ -2552,8 +2618,12 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
                     self.send_response(404)
                     self.end_headers()
 
-        class _ReuseServer(http.server.HTTPServer):
+        class _ReuseServer(http.server.ThreadingHTTPServer):
             allow_reuse_address = True
+            daemon_threads      = True
+
+            def handle_error(self, request, client_address):   # client hang-ups are routine
+                log.debug("HTTP client %s disconnected / errored", client_address)     # one SSE viewer must not block everyone else
 
         srv = _ReuseServer((host, port), _DashHandler)
         actual_port = srv.server_address[1]
@@ -2579,6 +2649,9 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
         Safe to call even if the dashboard was never started.
         """
         srv = getattr(self, "_dashboard_server", None)
+        evt = getattr(self, "_dashboard_stop", None)
+        if evt is not None:
+            evt.set()          # lets open SSE streams finish so shutdown() cannot hang
         if srv is not None:
             srv.shutdown()
             srv.server_close()
@@ -3216,6 +3289,8 @@ class GossipAgent:
     MULTICAST_GROUP   = "224.0.0.251"
     DEFAULT_PORT      = 9999
     MAX_MESSAGE_BYTES = 4096
+    MAX_PEERS         = 1024
+    PEER_TTL_SEC      = 60.0
 
     def __init__(
         self,
@@ -3231,6 +3306,7 @@ class GossipAgent:
 
         self._cluster:     Optional["HuddleCluster"] = None
         self._peer_states: dict                       = {}
+        self._peer_seen:   dict                       = {}
         self._running      = False
         self._lock         = threading.Lock()
         self._recv_thread: Optional[threading.Thread] = None
@@ -3252,6 +3328,34 @@ class GossipAgent:
     def stop(self) -> None:
         self._running = False
         log.info("GossipAgent stopped")
+
+    def _ingest(self, data: bytes) -> None:
+        """Validate one UDP gossip datagram and record it (bounded, expiring table)."""
+        try:
+            msg = json.loads(data.decode())
+        except (ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(msg, dict):
+            return
+        nid     = msg.get("node_id", "")
+        servers = msg.get("servers", [])
+        if not (
+            isinstance(nid, str) and 0 < len(nid) <= 128
+            and nid != self.node_id and isinstance(servers, list)
+        ):
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._peer_seen[nid] = now
+            self._peer_states[nid] = servers[:256]
+            # unauthenticated UDP: expire silent peers and cap the table
+            for stale in [k for k, t in self._peer_seen.items() if now - t > self.PEER_TTL_SEC]:
+                self._peer_seen.pop(stale, None)
+                self._peer_states.pop(stale, None)
+            while len(self._peer_states) > self.MAX_PEERS:
+                oldest = min(self._peer_seen, key=self._peer_seen.get)
+                self._peer_seen.pop(oldest, None)
+                self._peer_states.pop(oldest, None)
 
     def peer_states(self) -> dict:
         with self._lock:
@@ -3297,11 +3401,7 @@ class GossipAgent:
             while self._running:
                 try:
                     data, _ = sock.recvfrom(self.MAX_MESSAGE_BYTES)
-                    msg     = json.loads(data.decode())
-                    nid     = msg.get("node_id", "")
-                    if nid and nid != self.node_id:
-                        with self._lock:
-                            self._peer_states[nid] = msg.get("servers", [])
+                    self._ingest(data)
                 except socket.timeout:
                     pass
                 except Exception as e:
@@ -3330,7 +3430,7 @@ def create_cluster(
 if __name__ == "__main__":
     from time import sleep
 
-    print("HuddleCluster v1.4.0 demo")
+    print(f"HuddleCluster v{__version__} demo")
 
     cluster = create_cluster([
         ("s1", "127.0.0.1", 8001),

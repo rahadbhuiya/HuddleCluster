@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.server
 import ipaddress
 import json
+import math
 import os
 import tempfile
 import logging
@@ -28,6 +29,31 @@ _HOSTNAME_RE = re.compile(
     r"(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$"
 )
 _MAX_METADATA_BYTES = 16 * 1024
+_MAX_METRIC_KEYS = 64
+
+
+def _sanitize_metrics(raw: Any) -> Dict[str, Any]:
+    """
+    Heartbeat metrics are agent-controlled and rendered in the dashboard, so keep
+    only a bounded flat dict of short keys with bool / finite-number / short-str
+    values (json.loads happily yields NaN and Infinity).
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key, val in raw.items():
+        if len(out) >= _MAX_METRIC_KEYS:
+            break
+        if not isinstance(key, str) or not 0 < len(key) <= 64:
+            continue
+        if isinstance(val, bool):
+            out[key] = val
+        elif isinstance(val, (int, float)):
+            if math.isfinite(val):
+                out[key] = val
+        elif isinstance(val, str):
+            out[key] = val[:256]
+    return out
 
 
 def _valid_address(address: str) -> bool:
@@ -877,7 +903,7 @@ class MasterNode:
             now = time.time()
             node.last_heartbeat  = now
             node.heartbeat_count += 1
-            node.metrics         = data.get("metrics") or {}
+            node.metrics         = _sanitize_metrics(data.get("metrics"))
 
             if node.status == "dead":
                 cutoff = now - self._flap_window

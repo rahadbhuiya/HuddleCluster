@@ -257,6 +257,8 @@ function authHeaders() {
   return apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {};
 }
 
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
 function fmtAgo(sec) {
   if (sec < 60) return sec.toFixed(0) + 's ago';
   if (sec < 3600) return (sec/60).toFixed(0) + 'm ago';
@@ -266,7 +268,7 @@ function fmtAgo(sec) {
 function fmtMetrics(m) {
   if (!m || Object.keys(m).length === 0) return '—';
   return Object.entries(m).slice(0, 3)
-    .map(([k, v]) => k + ': ' + (typeof v === 'number' ? v.toFixed(2).replace(/\.00$/, '') : v))
+    .map(([k, v]) => esc(k) + ': ' + (typeof v === 'number' ? v.toFixed(2).replace(/\.00$/, '') : esc(v)))
     .join('  ·  ');
 }
 
@@ -330,7 +332,7 @@ function renderCards(status) {
 
 function renderHuddle(nodes) {
   document.getElementById('huddle-strip').innerHTML = nodes.map(n =>
-    '<div class="huddle-dot ' + n.status + '" title="' + n.node_id + ' — ' + n.status + '"></div>'
+    '<div class="huddle-dot ' + esc(n.status) + '" title="' + esc(n.node_id) + ' — ' + esc(n.status) + '"></div>'
   ).join('');
 }
 
@@ -352,10 +354,10 @@ function renderTable(nodes) {
 
   document.getElementById('node-rows').innerHTML = sorted.map(n => `
     <tr>
-      <td><span class="badge ${n.status}">${n.status}</span></td>
-      <td class="mono">${n.node_id}</td>
-      <td class="mono">${n.address}:${n.port}</td>
-      <td class="mono">${n.heartbeat_count}</td>
+      <td><span class="badge ${esc(n.status)}">${esc(n.status)}</span></td>
+      <td class="mono">${esc(n.node_id)}</td>
+      <td class="mono">${esc(n.address)}:${esc(n.port)}</td>
+      <td class="mono">${esc(n.heartbeat_count)}</td>
       <td>${fmtAgo(n.last_seen_ago_sec ?? 0)}</td>
       <td class="mono">${fmtMetrics(n.metrics)}</td>
     </tr>
