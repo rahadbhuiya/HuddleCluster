@@ -1,7 +1,9 @@
 ﻿// SPDX-License-Identifier: GPL-2.0 OR AGPL-3.0-or-later
 /*
- * HuddleCluster eBPF/XDP router: forwards incoming TCP traffic across
- * active inner-ring backend servers populated from userspace.
+ * Experimental / non-functional eBPF/XDP prototype for HuddleCluster.
+ * Not loaded into the kernel by ebpf_controller.py (simulation/design sketch
+ * only: lacks L4 checksum updates, MAC rewriting, SNAT/conntrack, and
+ * BTF-defined .maps syntax).
  */
 
 #ifndef __KERNEL__

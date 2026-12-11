@@ -63,11 +63,29 @@ class WebhookSubscription:
         return EVENT_ALL in self.events or event in self.events
 
     def to_dict(self, mask_secret: bool = True) -> Dict[str, Any]:
+        url_val = self.url
+        headers_val = dict(self.headers)
+        if mask_secret:
+            try:
+                from urllib.parse import urlparse
+                p = urlparse(self.url)
+                if p.scheme and p.netloc:
+                    url_val = f"{p.scheme}://{p.netloc}/***"
+            except Exception:
+                url_val = "***"
+            headers_val = {
+                k: (
+                    "********"
+                    if any(w in k.lower() for w in ("auth", "secret", "token", "key", "password", "cookie"))
+                    else v
+                )
+                for k, v in self.headers.items()
+            }
         d = {
             "webhook_id": self.webhook_id,
-            "url": self.url,
+            "url": url_val,
             "events": list(self.events),
-            "headers": dict(self.headers),
+            "headers": headers_val,
             "created_at": self.created_at,
             "active": self.active,
         }

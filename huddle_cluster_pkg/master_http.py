@@ -287,6 +287,8 @@ def start_master_http_server(master: Any) -> None:
                 return
 
             elif path == f"{_API_V1}/ha/status":
+                if not self._check_auth("status:read"):
+                    return
                 if master._ha is None:
                     self._send_json(503, {
                         "ok": False,

@@ -41,6 +41,7 @@ class GeoCoordinates:
             math.sin(delta_phi / 2.0) ** 2
             + math.cos(phi1) * math.cos(phi2) * (math.sin(delta_lambda / 2.0) ** 2)
         )
+        a = max(0.0, min(1.0, a))
         c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
         return r * c
 
@@ -137,6 +138,8 @@ class GeoRouter:
 
     def record_rtt(self, endpoint_id: str, sample_rtt_ms: float, is_error: bool = False) -> None:
         """Update smoothed RTT using Exponential Moving Average (EMA)."""
+        if not isinstance(sample_rtt_ms, (int, float)) or isinstance(sample_rtt_ms, bool) or not math.isfinite(sample_rtt_ms) or sample_rtt_ms < 0:
+            return
         with self._lock:
             ep = self._endpoints.get(endpoint_id)
             if not ep:

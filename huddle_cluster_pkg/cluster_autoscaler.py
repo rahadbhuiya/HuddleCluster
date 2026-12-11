@@ -79,6 +79,10 @@ class ClusterAutoScaler:
         self.scale_down_heat_threshold = scale_down_heat_threshold
         self.scale_up_cooldown_sec     = scale_up_cooldown_sec
         self.scale_down_cooldown_sec   = scale_down_cooldown_sec
+        if not isinstance(check_interval_sec, (int, float)) or check_interval_sec <= 0:
+            raise ValueError("check_interval_sec must be > 0")
+        if scale_up_step < 1 or scale_down_step < 1:
+            raise ValueError("scale_up_step and scale_down_step must be >= 1")
         self.check_interval_sec        = check_interval_sec
         self.scale_up_step             = scale_up_step
         self.scale_down_step           = scale_down_step
@@ -247,9 +251,10 @@ class ClusterAutoScaler:
 
     def _tick(self) -> None:
         """One evaluation cycle - gather signals then call evaluate()."""
+        nodes = self._master.nodes()
         alive_nodes = sum(
-            1 for n in self._master._nodes.values()
-            if n.status == "alive"
+            1 for n in nodes
+            if (n.get("status") if isinstance(n, dict) else getattr(n, "status", None)) == "alive"
         )
 
         avg_heat: Optional[float] = None

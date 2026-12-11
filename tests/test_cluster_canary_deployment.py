@@ -268,7 +268,8 @@ class TestPickPool:
         c.abort()
         nodes = [_node("s1"), _node("c1", True)]
         pool = c.pick_pool(nodes)
-        assert len(pool) == 2
+        assert len(pool) == 1
+        assert pool[0]["node_id"] == "s1"
 
 
 class TestSchedulerCanary:

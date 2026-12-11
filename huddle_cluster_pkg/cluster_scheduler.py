@@ -5,8 +5,10 @@ Cluster-level thermal-fitness scheduler for workload placement.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
+from collections import OrderedDict, deque
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,11 @@ def _node_fitness(node_dict: Dict[str, Any], now: float) -> float:
     rps = metrics.get("requests_per_sec")
     if rps is not None:
         try:
-            load_factor = max(0.1, 1.0 / (1.0 + float(rps) / 100.0))
+            rps_val = float(rps)
+            if not math.isfinite(rps_val):
+                load_factor = 1.0
+            else:
+                load_factor = max(0.1, 1.0 / (1.0 + max(0.0, rps_val) / 100.0))
         except (TypeError, ValueError):
             load_factor = 1.0
     else:
@@ -54,6 +60,7 @@ class ClusterScheduler:
         circuit_breaker: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
         canary: Optional[Any] = None,
+        max_affinity_entries: int = 10_000,
     ) -> None:
         """Args:"""
         self._cooldown        = cooldown_sec
@@ -61,12 +68,13 @@ class ClusterScheduler:
         self._circuit_breaker = circuit_breaker
         self._rate_limiter    = rate_limiter
         self._canary          = canary
+        self._max_affinity    = max(1, int(max_affinity_entries))
 
         self._lock = threading.RLock()
         self._heat: Dict[str, tuple] = {}
-        self._affinity_map: Dict[str, str] = {}
+        self._affinity_map: OrderedDict[str, str] = OrderedDict()
         self._workload_count: Dict[str, int] = {}
-        self._reports: List[Dict[str, Any]] = []
+        self._reports: deque = deque(maxlen=1000)
 
     
     
@@ -120,6 +128,7 @@ class ClusterScheduler:
                 if bound_id is not None:
                     bound = next((n for n in eligible if n["node_id"] == bound_id), None)
                     if bound is not None:
+                        self._affinity_map.move_to_end(affinity_key)
                         logger.debug(
                             "Scheduler: affinity hit — '%s' → node '%s'",
                             affinity_key, bound_id,
@@ -138,6 +147,9 @@ class ClusterScheduler:
 
             if affinity_key is not None:
                 self._affinity_map[affinity_key] = node_id
+                self._affinity_map.move_to_end(affinity_key)
+                while len(self._affinity_map) > self._max_affinity:
+                    self._affinity_map.popitem(last=False)
 
         logger.debug("Scheduler: selected node '%s' (heat applied)", node_id)
         return chosen

@@ -5,6 +5,7 @@ Weight-based canary traffic splitting between stable and canary node pools.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import threading
 import time
@@ -87,9 +88,11 @@ class ClusterCanaryDeployment:
         with self._lock:
             if self._phase == PHASE_ACTIVE:
                 return False
+            initial = weight if weight is not None else self.weight_steps[0]
+            if not isinstance(initial, (int, float)) or isinstance(initial, bool) or not math.isfinite(initial):
+                raise ValueError(f"weight must be a finite number, got {initial!r}")
             self._phase    = PHASE_ACTIVE
             self._step_idx = 0
-            initial        = weight if weight is not None else self.weight_steps[0]
             self._weight   = float(max(0.0, min(100.0, initial)))
             self._record("start", self._weight, f"initial weight {self._weight:.0f}%")
         logger.info("CanaryDeployment started at %.0f%%", self._weight)
@@ -115,6 +118,8 @@ class ClusterCanaryDeployment:
 
     def set_weight(self, weight: float) -> bool:
         """Directly set any weight 0–100.  Returns False if not active."""
+        if not isinstance(weight, (int, float)) or isinstance(weight, bool) or not math.isfinite(weight):
+            raise ValueError(f"weight must be a finite number, got {weight!r}")
         with self._lock:
             if self._phase != PHASE_ACTIVE:
                 return False
@@ -209,7 +214,7 @@ class ClusterCanaryDeployment:
             weight = self._weight
             canary_ids = set(self._canary_ids)
 
-        if phase not in (PHASE_ACTIVE, PHASE_PROMOTED):
+        if phase in (PHASE_IDLE, PHASE_PROMOTED):
             return nodes
 
         canary = [
@@ -220,6 +225,9 @@ class ClusterCanaryDeployment:
             n for n in nodes
             if not self._is_canary(n, canary_ids)
         ]
+
+        if phase == PHASE_ABORTED:
+            return stable or nodes
 
         if not canary:
             return stable or nodes

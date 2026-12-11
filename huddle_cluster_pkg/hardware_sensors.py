@@ -247,17 +247,26 @@ class GPUSensorReader:
             if res.returncode != 0 or not res.stdout.strip():
                 return []
 
+            def _smi_float(s: str, default: float = 0.0) -> float:
+                try:
+                    return float(s)
+                except ValueError:
+                    return default
+
             devices: List[_GPUDeviceStats] = []
             for line in res.stdout.strip().splitlines():
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) < 6:
                     continue
-                idx        = int(parts[0])
+                try:
+                    idx = int(parts[0])
+                except ValueError:
+                    continue
                 name       = parts[1]
-                temp       = float(parts[2])
-                util       = float(parts[3])
-                used       = float(parts[4])
-                total      = float(parts[5])
+                temp       = _smi_float(parts[2])
+                util       = _smi_float(parts[3])
+                used       = _smi_float(parts[4])
+                total      = _smi_float(parts[5])
                 ratio      = (used / total) if total > 0 else 0.0
                 pwr: Optional[float] = None
                 if len(parts) >= 7:

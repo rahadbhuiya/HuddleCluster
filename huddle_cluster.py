@@ -84,15 +84,30 @@ class ServerMetrics:
     _itl_window: deque = field(
         default_factory=lambda: deque(maxlen=100), repr=False
     )
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
+
+    def record_success(self) -> None:
+        """Decay EMA error_rate on a successful request."""
+        with self._lock:
+            self.error_rate = max(0.0, self.error_rate * 0.95)
+
+    def record_error(self) -> float:
+        """Update EMA error_rate on a failed request and return the new value."""
+        with self._lock:
+            self.error_rate = min(1.0, self.error_rate * 0.9 + 0.1)
+            return self.error_rate
 
     def record_latency(self, ms: float) -> None:
         """Push one latency sample into both the EMA window and the histogram window."""
-        if not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+        if not isinstance(ms, (int, float)) or isinstance(ms, bool) or not math.isfinite(ms) or ms < 0:
             return   # NaN / inf / negative samples would poison the averages
-        self._latency_window.append(ms)
-        self._histogram_window.append(ms)
-        if self._latency_window:
-            self.avg_response_ms = statistics.mean(self._latency_window)
+        with self._lock:
+            self._latency_window.append(ms)
+            self._histogram_window.append(ms)
+            if self._latency_window:
+                self.avg_response_ms = statistics.mean(list(self._latency_window))
 
     def record_tokens(self, prompt_tokens: int, completion_tokens: int = 0) -> None:
         """
@@ -106,18 +121,20 @@ class ServerMetrics:
         """
         v4.20.0: Track streaming Time-To-First-Token (TTFT) and Inter-Token-Latency (ITL).
         """
-        if ttft_ms > 0:
-            self._ttft_window.append(ttft_ms)
-            self.avg_ttft_ms = statistics.mean(self._ttft_window)
-        if itl_ms is not None and itl_ms > 0:
-            self._itl_window.append(itl_ms)
-            self.avg_itl_ms = statistics.mean(self._itl_window)
+        with self._lock:
+            if isinstance(ttft_ms, (int, float)) and not isinstance(ttft_ms, bool) and math.isfinite(ttft_ms) and ttft_ms > 0:
+                self._ttft_window.append(ttft_ms)
+                self.avg_ttft_ms = statistics.mean(list(self._ttft_window))
+            if itl_ms is not None and isinstance(itl_ms, (int, float)) and not isinstance(itl_ms, bool) and math.isfinite(itl_ms) and itl_ms > 0:
+                self._itl_window.append(itl_ms)
+                self.avg_itl_ms = statistics.mean(list(self._itl_window))
 
     def ttft_p95(self) -> float:
         """95th-percentile TTFT from the recent streaming window."""
-        if not self._ttft_window:
-            return 0.0
-        w = sorted(self._ttft_window)
+        with self._lock:
+            if not self._ttft_window:
+                return 0.0
+            w = sorted(self._ttft_window)
         idx = int(0.95 * (len(w) - 1))
         return w[idx]
 
@@ -129,12 +146,10 @@ class ServerMetrics:
         ratio = self.avg_response_ms / cluster_avg_ms
         self.latency_anomaly_score = max(0.0, min(1.0, (ratio - 1.0) / 2.0))
 
-    
-    
-
     def _percentile(self, p: float) -> float:
         """Compute the p-th percentile (0-100) using linear interpolation."""
-        w = sorted(self._histogram_window)
+        with self._lock:
+            w = sorted(self._histogram_window)
         n = len(w)
         if n == 0:
             return 0.0
@@ -331,7 +346,7 @@ class Server:
 
     def effective_heat_threshold(self, base_threshold: float) -> float:
         """Compute the eviction threshold adjusted for this server's weight."""
-        return min(1.0, base_threshold * self.weight)
+        return min(0.99, base_threshold * self.weight)
 
 
     def update_temperature(self) -> float:
@@ -530,12 +545,23 @@ class HuddleCluster:
         hardware_gpu_throttle_c:      float           = 82.0,
         affinity_max_size:            int             = 100_000,
     ):
-        if cool_threshold >= heat_threshold:
+        if (
+            not isinstance(cool_threshold, (int, float))
+            or not isinstance(heat_threshold, (int, float))
+            or not math.isfinite(cool_threshold)
+            or not math.isfinite(heat_threshold)
+            or cool_threshold < 0.0
+            or heat_threshold > 1.0
+            or cool_threshold >= heat_threshold
+        ):
             raise ValueError(
-                f"cool_threshold ({cool_threshold}) must be "
-                f"strictly less than heat_threshold ({heat_threshold}). "
-                f"Gap prevents flapping."
+                f"cool_threshold ({cool_threshold}) must be finite, >= 0, "
+                f"and strictly less than heat_threshold ({heat_threshold}) <= 1."
             )
+        if not isinstance(ema_alpha, (int, float)) or not math.isfinite(ema_alpha) or not (0.0 < ema_alpha <= 1.0):
+            raise ValueError("ema_alpha must be finite and in (0, 1]")
+        if not isinstance(health_check_interval_sec, (int, float)) or not math.isfinite(health_check_interval_sec) or health_check_interval_sec <= 0:
+            raise ValueError("health_check_interval_sec must be > 0")
         if min_inner_size < 1:
             raise ValueError("min_inner_size must be >= 1")
         if max_inner_size < min_inner_size:
@@ -919,22 +945,21 @@ class HuddleCluster:
             yield server
             if server is not None:
                 elapsed_ms = (time.perf_counter() - t0) * 1000
+                server.metrics.record_success()
                 self.record_latency(server, elapsed_ms)
         except Exception:
             if server is not None:
                 elapsed_ms = (time.perf_counter() - t0) * 1000
                 self.record_latency(server, elapsed_ms)
-                server.metrics.error_rate = min(
-                    1.0, server.metrics.error_rate * 0.9 + 0.1
-                )
-                if server.metrics.error_rate > 0.5:
+                err_rate = server.metrics.record_error()
+                if err_rate > 0.5:
                     server.metrics.is_healthy = False
                     self._fire_alert(
                         event="circuit_breaker",
                         level="WARNING",
                         server_id=server.id,
                         data={
-                            "error_rate":  round(server.metrics.error_rate, 4),
+                            "error_rate":  round(err_rate, 4),
                             "temperature": round(server.temperature, 4),
                         },
                     )
@@ -1118,6 +1143,7 @@ class HuddleCluster:
             try:
                 result   = fn(server)
                 elapsed  = (time.perf_counter() - t0) * 1000
+                server.metrics.record_success()
                 self.record_latency(server, elapsed)
 
                 if attempt > 0:
@@ -1133,17 +1159,15 @@ class HuddleCluster:
                 if not isinstance(exc, retry_on):
                     raise
 
-                server.metrics.error_rate = min(
-                    1.0, server.metrics.error_rate * 0.9 + 0.1
-                )
-                if server.metrics.error_rate > 0.5:
+                err_rate = server.metrics.record_error()
+                if err_rate > 0.5:
                     server.metrics.is_healthy = False
                     self._fire_alert(
                         event="circuit_breaker",
                         level="WARNING",
                         server_id=server.id,
                         data={
-                            "error_rate":  round(server.metrics.error_rate, 4),
+                            "error_rate":  round(err_rate, 4),
                             "temperature": round(server.temperature, 4),
                             "context":     "request_with_retry",
                         },
@@ -1707,7 +1731,8 @@ class HuddleCluster:
 
         servers = self.all_servers()
         for server in servers:
-            url = f"http://{server.host}:{server.port}{path}"
+            host_fmt = f"[{server.host}]" if ":" in server.host and not server.host.startswith("[") else server.host
+            url = f"http://{host_fmt}:{server.port}{path}"
             healthy = False
             try:
                 req = urllib.request.Request(url, method="GET")
@@ -1721,6 +1746,7 @@ class HuddleCluster:
                 if healthy:
                     if not server.metrics.is_healthy:
                         server.metrics.is_healthy = True
+                        server.metrics.error_rate = 0.0
                         self._health_fail_counts[sid] = 0
                         log.info(f"Health check: {sid!r} recovered ({url})")
                         self._fire_alert(
@@ -1800,7 +1826,8 @@ class HuddleCluster:
             return
 
         for server in outer_servers:
-            url = f"http://{server.host}:{server.port}{path}"
+            host_fmt = f"[{server.host}]" if ":" in server.host and not server.host.startswith("[") else server.host
+            url = f"http://{host_fmt}:{server.port}{path}"
             for _ in range(self._canary_probe_pings):
                 if not self._running:
                     break
@@ -1820,7 +1847,9 @@ class HuddleCluster:
                     self._canary_last_probe_ms = elapsed_ms
                     if not success:
                         self._canary_probes_failed += 1
-                        server.metrics.error_rate = min(1.0, server.metrics.error_rate * 0.9 + 0.1)
+                        server.metrics.record_error()
+                    else:
+                        server.metrics.record_success()
 
                 self.record_latency(server, elapsed_ms)
 
@@ -1839,7 +1868,8 @@ class HuddleCluster:
 
         results = []
         for server in outer_servers:
-            url = f"http://{server.host}:{server.port}{path}"
+            host_fmt = f"[{server.host}]" if ":" in server.host and not server.host.startswith("[") else server.host
+            url = f"http://{host_fmt}:{server.port}{path}"
             last_ms = 0.0
             last_success = False
             for _ in range(self._canary_probe_pings):
@@ -1859,7 +1889,9 @@ class HuddleCluster:
                     self._canary_last_probe_ms = elapsed_ms
                     if not success:
                         self._canary_probes_failed += 1
-                        server.metrics.error_rate = min(1.0, server.metrics.error_rate * 0.9 + 0.1)
+                        server.metrics.record_error()
+                    else:
+                        server.metrics.record_success()
 
                 self.record_latency(server, elapsed_ms)
                 last_ms = elapsed_ms
@@ -1927,12 +1959,13 @@ class HuddleCluster:
             try:
                 result = fn(primary)
                 elapsed = (time.perf_counter() - t0) * 1000.0
+                primary.metrics.record_success()
                 self.record_latency(primary, elapsed)
                 return result
             except Exception:
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 self.record_latency(primary, elapsed)
-                primary.metrics.error_rate = min(1.0, primary.metrics.error_rate * 0.9 + 0.1)
+                primary.metrics.record_error()
                 raise
 
         if hedging_delay_ms is not None:
@@ -1963,13 +1996,13 @@ class HuddleCluster:
             try:
                 res = fn(server)
                 elapsed = (time.perf_counter() - t0) * 1000.0
+                server.metrics.record_success()
                 self.record_latency(server, elapsed)
                 return res, elapsed, server
             except Exception as exc:
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 self.record_latency(server, elapsed)
-                with self._lock:
-                    server.metrics.error_rate = min(1.0, server.metrics.error_rate * 0.9 + 0.1)
+                server.metrics.record_error()
                 raise exc
 
         f1 = executor.submit(_execute, primary)
@@ -2168,7 +2201,7 @@ class HuddleCluster:
                     action_type=RemediationActionType.PYTHON_CALLBACK,
                     action_callback=lambda s, d: True,
                 )
-            return self._remediator.trigger_remediation(server_id, pol, {"reason": reason, "manual": True})
+        return self._remediator.trigger_remediation(server_id, pol, {"reason": reason, "manual": True})
 
     def clear_remediation_quarantine(self, server_id: str) -> bool:
         """Clear quarantine on a server and restore it to HEALTHY."""
@@ -2822,19 +2855,44 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
 
             for sid, data in servers_data.items():
                 s = current.get(sid)
-                if s is None:
-                    log.debug(f"load_state: server {sid!r} not in cluster; skipped.")
+                if s is None or not isinstance(data, dict):
+                    log.debug(f"load_state: server {sid!r} not in cluster or malformed; skipped.")
                     continue
 
-                s.temperature                   = float(data.get("temperature", 0.0))
-                s.metrics.avg_response_ms       = float(data.get("avg_response_ms", 0.0))
-                s.metrics.error_rate            = float(data.get("error_rate", 0.0))
-                s.metrics.latency_anomaly_score = float(data.get("latency_anomaly_score", 0.0))
-                s.rotation_count                = int(data.get("rotation_count", 0))
-                s.total_inner_time              = float(data.get("total_inner_time", 0.0))
-                s.total_outer_time              = float(data.get("total_outer_time", 0.0))
+                def _sf(val: Any, default: float = 0.0, lo: float = 0.0, hi: Optional[float] = None) -> float:
+                    try:
+                        f = float(val)
+                    except (TypeError, ValueError):
+                        return default
+                    if not math.isfinite(f):
+                        return default
+                    if f < lo:
+                        f = lo
+                    if hi is not None and f > hi:
+                        f = hi
+                    return f
 
-                samples = [float(v) for v in data.get("histogram_samples", [])]
+                def _si(val: Any, default: int = 0) -> int:
+                    try:
+                        return max(0, int(val))
+                    except (TypeError, ValueError):
+                        return default
+
+                s.temperature                   = _sf(data.get("temperature", 0.0), 0.0, 0.0, 1.0)
+                s.metrics.avg_response_ms       = _sf(data.get("avg_response_ms", 0.0), 0.0, 0.0, None)
+                s.metrics.error_rate            = _sf(data.get("error_rate", 0.0), 0.0, 0.0, 1.0)
+                s.metrics.latency_anomaly_score = _sf(data.get("latency_anomaly_score", 0.0), 0.0, 0.0, 1.0)
+                s.rotation_count                = _si(data.get("rotation_count", 0), 0)
+                s.total_inner_time              = _sf(data.get("total_inner_time", 0.0), 0.0, 0.0, None)
+                s.total_outer_time              = _sf(data.get("total_outer_time", 0.0), 0.0, 0.0, None)
+
+                raw_samples = data.get("histogram_samples", [])
+                samples = []
+                if isinstance(raw_samples, list):
+                    for v in raw_samples:
+                        sv = _sf(v, -1.0, 0.0, None)
+                        if sv >= 0.0:
+                            samples.append(sv)
                 s.metrics._histogram_window.clear()
                 s.metrics._histogram_window.extend(samples)
 
@@ -2969,14 +3027,28 @@ src.onerror=()=>{document.getElementById('err').style.display='block'};
 
     def prometheus_metrics(self) -> str:
         """v1.3.0 -- Prometheus text exposition format for /metrics endpoint."""
+        def _esc(val: Any) -> str:
+            return str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+        def _label_key(k: Any) -> Optional[str]:
+            ks = "".join(c if (c.isalnum() or c == "_") else "_" for c in str(k))
+            if not ks or ks[0].isdigit() or ks in ("server", "ring"):
+                return None
+            return ks
+
         lines = [
             "# HELP huddle_server_temperature EMA temperature score (0=cool, 1=hot)",
             "# TYPE huddle_server_temperature gauge",
         ]
         for s in self.all_servers():
-            tag_labels = "".join(f',{k}="{v}"' for k, v in s.tags.items())
+            parts = []
+            for k, v in s.tags.items():
+                lk = _label_key(k)
+                if lk:
+                    parts.append(f',{lk}="{_esc(v)}"')
+            tag_labels = "".join(parts)
             lines.append(
-                f'huddle_server_temperature{{server="{s.id}",ring="{s.position.value}"{tag_labels}}} '
+                f'huddle_server_temperature{{server="{_esc(s.id)}",ring="{_esc(s.position.value)}"{tag_labels}}} '
                 f"{s.temperature:.4f}"
             )
         lines += [

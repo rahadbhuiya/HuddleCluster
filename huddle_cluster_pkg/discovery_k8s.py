@@ -145,6 +145,14 @@ class K8sDiscovery:
 
         with self._lock:
             known_ips = set(self._known_ips.keys())
+            if not current_ips and known_ips:
+                empty_streak = getattr(self, "_empty_streak", 0) + 1
+                self._empty_streak = empty_streak
+                if empty_streak < 2:
+                    log.warning("K8sDiscovery: transient empty endpoints list; deferring removal")
+                    return
+            else:
+                self._empty_streak = 0
 
         added   = current_ips - known_ips
         removed = known_ips - current_ips

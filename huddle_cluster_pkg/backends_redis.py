@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from huddle_cluster import HuddleCluster
@@ -140,19 +141,44 @@ class RedisBackend:
         current = {s.id: s for s in cluster.all_servers()}
         for sid, data in servers_data.items():
             s = current.get(sid)
-            if s is None:
-                log.debug(f"RedisBackend.load(): server {sid!r} not in cluster; skipped.")
+            if s is None or not isinstance(data, dict):
+                log.debug(f"RedisBackend.load(): server {sid!r} not in cluster or malformed; skipped.")
                 continue
 
-            s.temperature                   = float(data.get("temperature", 0.0))
-            s.metrics.avg_response_ms       = float(data.get("avg_response_ms", 0.0))
-            s.metrics.error_rate            = float(data.get("error_rate", 0.0))
-            s.metrics.latency_anomaly_score = float(data.get("latency_anomaly_score", 0.0))
-            s.rotation_count                = int(data.get("rotation_count", 0))
-            s.total_inner_time              = float(data.get("total_inner_time", 0.0))
-            s.total_outer_time              = float(data.get("total_outer_time", 0.0))
+            def _sf(val: Any, default: float = 0.0, lo: float = 0.0, hi: Optional[float] = None) -> float:
+                try:
+                    f = float(val)
+                except (TypeError, ValueError):
+                    return default
+                if not math.isfinite(f):
+                    return default
+                if f < lo:
+                    f = lo
+                if hi is not None and f > hi:
+                    f = hi
+                return f
 
-            samples = [float(v) for v in data.get("histogram_samples", [])]
+            def _si(val: Any, default: int = 0) -> int:
+                try:
+                    return max(0, int(val))
+                except (TypeError, ValueError):
+                    return default
+
+            s.temperature                   = _sf(data.get("temperature", 0.0), 0.0, 0.0, 1.0)
+            s.metrics.avg_response_ms       = _sf(data.get("avg_response_ms", 0.0), 0.0, 0.0, None)
+            s.metrics.error_rate            = _sf(data.get("error_rate", 0.0), 0.0, 0.0, 1.0)
+            s.metrics.latency_anomaly_score = _sf(data.get("latency_anomaly_score", 0.0), 0.0, 0.0, 1.0)
+            s.rotation_count                = _si(data.get("rotation_count", 0), 0)
+            s.total_inner_time              = _sf(data.get("total_inner_time", 0.0), 0.0, 0.0, None)
+            s.total_outer_time              = _sf(data.get("total_outer_time", 0.0), 0.0, 0.0, None)
+
+            raw_samples = data.get("histogram_samples", [])
+            samples = []
+            if isinstance(raw_samples, list):
+                for v in raw_samples:
+                    sv = _sf(v, -1.0, 0.0, None)
+                    if sv >= 0.0:
+                        samples.append(sv)
             s.metrics._histogram_window.clear()
             s.metrics._histogram_window.extend(samples)
             s.metrics._latency_window.clear()
@@ -248,8 +274,21 @@ class RedisBackend:
 
     def info(self) -> dict:
         """Return connection info and key metadata."""
+        safe_url = self.url
+        try:
+            from urllib.parse import urlparse, urlunparse
+            p = urlparse(self.url)
+            if p.password:
+                netloc = p.hostname or ""
+                if p.port:
+                    netloc = f"{netloc}:{p.port}"
+                user = p.username or ""
+                auth = f"{user}:***@" if user else "***@"
+                safe_url = urlunparse(p._replace(netloc=f"{auth}{netloc}"))
+        except Exception:
+            pass
         result = {
-            "url":      self.url,
+            "url":      safe_url,
             "key":      self.key,
             "db":       self.db,
             "ttl_sec":  self.ttl_sec,
