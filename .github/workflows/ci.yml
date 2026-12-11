@@ -76,7 +76,7 @@ jobs:
           "
 
   lint:
-    name: Lint
+    name: Lint & security
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,11 +85,17 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install linting tools
-        run: pip install pyflakes
+      - name: Install linting & security tools
+        run: pip install pyflakes ruff bandit
 
-      - name: Check for unused imports and undefined names
+      - name: Check for unused imports and undefined names (pyflakes)
         run: python -m pyflakes huddle_cluster.py
+
+      - name: Pyflakes-class errors across package (ruff)
+        run: ruff check --select F --per-file-ignores "__init__.py:F401" --per-file-ignores "*.pyi:F401" --exclude tests,benchmarks,demos,examples,docs .
+
+      - name: Bandit (high severity only)
+        run: bandit -r huddle_cluster.py huddle_cluster_pkg -lll -q
 
   build:
     name: Build package
@@ -132,20 +138,6 @@ jobs:
         with:
           name: dist
           path: dist/
-
-  lint:
-    name: Lint & security
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install ruff bandit
-      - name: Pyflakes-class errors (unused/undefined names)
-        run: ruff check --select F --per-file-ignores "__init__.py:F401" --per-file-ignores "*.pyi:F401" --exclude tests,benchmarks,demos,examples,docs .
-      - name: Bandit (high severity only)
-        run: bandit -r huddle_cluster.py huddle_cluster_pkg -lll -q
 
   extended:
     name: Extended tests (master / remediation / audit fixes)
