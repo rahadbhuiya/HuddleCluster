@@ -184,6 +184,9 @@ class TestSync(unittest.TestCase):
             d._sync()
 
         def remove_all(api):
+            # First empty sync is deferred as transient; second consecutive empty sync removes all.
+            d._sync()
+            self.assertEqual(len(self.cluster.all_servers()), 1)
             d._sync()
 
         self._with_k8s(["10.0.0.1"], add)
